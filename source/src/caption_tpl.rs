@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,10 +19,358 @@ pub struct CaptionTemplateRow {
     pub has_anim: bool,
     pub anim_id: String,
     pub source_project: String,
+    #[serde(default)]
+    pub is_capcut_preset: bool,
 }
 
 pub fn templates_dir(base_dir: &Path) -> PathBuf {
     base_dir.join("caption_templates")
+}
+
+pub fn capcut_online_presets_dir() -> Option<PathBuf> {
+    let la = env::var_os("LOCALAPPDATA")?;
+    let p = PathBuf::from(la).join(r"CapCut\User Data\Cache\onlineMaterial");
+    if p.is_dir() { Some(p) } else { None }
+}
+
+fn hash_mix(h: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *h ^= b as u64;
+        *h = h.wrapping_mul(1099511628211);
+    }
+}
+
+fn hash_dir_ext(dir: &Path, ext: &str, h: &mut u64) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<(String, u64, u128)> = Vec::new();
+    for ent in rd.flatten() {
+        let p = ent.path();
+        if p.extension().and_then(|e| e.to_str()) != Some(ext) {
+            continue;
+        }
+        let nm = p
+            .file_name()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let (len, mt) = fs::metadata(&p)
+            .ok()
+            .map(|m| {
+                let t = m
+                    .modified()
+                    .ok()
+                    .and_then(|x| x.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0);
+                (m.len(), t)
+            })
+            .unwrap_or((0, 0));
+        entries.push((nm, len, mt));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    for (nm, len, mt) in entries {
+        hash_mix(h, nm.as_bytes());
+        hash_mix(h, &len.to_le_bytes());
+        hash_mix(h, &mt.to_le_bytes());
+    }
+}
+
+pub fn templates_dir_sig(base_dir: &Path) -> u64 {
+    let mut h = 14695981039346656037u64;
+    hash_dir_ext(&templates_dir(base_dir), "json", &mut h);
+    if let Some(pdir) = capcut_online_presets_dir() {
+        hash_dir_ext(&pdir, "textpreset", &mut h);
+    }
+    h
+}
+
+fn normalize_hex6(raw: &str, fallback: &str) -> String {
+    let s = raw.trim();
+    if s.starts_with('#') {
+        if s.len() == 7 && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+            return s.to_lowercase();
+        }
+        if s.len() == 9 && s[1..].bytes().all(|b| b.is_ascii_hexdigit()) {
+            return format!("#{}", s[3..9].to_lowercase());
+        }
+    }
+    fallback.to_string()
+}
+
+fn hex_to_rgb01(hex: &str) -> [f64; 3] {
+    let norm = normalize_hex6(hex, "#ffffff");
+    let h = &norm[1..];
+    let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(255) as f64 / 255.0;
+    let g = u8::from_str_radix(&h[2..4], 16).unwrap_or(255) as f64 / 255.0;
+    let b = u8::from_str_radix(&h[4..6], 16).unwrap_or(255) as f64 / 255.0;
+    [r, g, b]
+}
+
+fn preset_font_info(v: &Value) -> (String, String) {
+    let Some(arr) = v.get("resources").and_then(|x| x.as_array()) else {
+        return (String::new(), String::new());
+    };
+    let mut first_non_empty: Option<(String, String)> = None;
+    for r in arr {
+        let fp = r.get("file_path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let rid = r.get("resource_id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if r.get("panel").and_then(|x| x.as_str()) == Some("fonts") && !fp.is_empty() {
+            return (fp, rid);
+        }
+        if first_non_empty.is_none() && !fp.is_empty() {
+            first_non_empty = Some((fp, rid));
+        }
+    }
+    first_non_empty.unwrap_or_default()
+}
+
+fn convert_textpreset_to_tpl(stem: &str, v: &Value) -> Option<Value> {
+    let st = v.get("style")?.as_object()?;
+    let name = v
+        .get("name")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(stem)
+        .to_string();
+    let text_color = normalize_hex6(st.get("color").and_then(|x| x.as_str()).unwrap_or(""), "#ffffff");
+    let text_alpha = st.get("text_alpha").and_then(|x| x.as_f64()).unwrap_or(1.0);
+    let global_alpha = st.get("global_alpha").and_then(|x| x.as_f64()).unwrap_or(1.0);
+    let font_size = st.get("font_size").and_then(|x| x.as_f64()).unwrap_or(8.0);
+    let font_name = st.get("font_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let (font_path, res_font_id) = preset_font_info(v);
+    let font_res_id = st
+        .get("font_resource_id")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or(res_font_id);
+    let bold_width = if st.get("has_bold_width").and_then(|x| x.as_bool()).unwrap_or(false) {
+        0.008
+    } else {
+        0.0
+    };
+    let italic_degree = st.get("italic_degree").and_then(|x| x.as_i64()).unwrap_or(0);
+    let underline = st.get("has_underline").and_then(|x| x.as_bool()).unwrap_or(false);
+
+    let border_checked = st.get("border_item_checked").and_then(|x| x.as_bool()).unwrap_or(false);
+    let border_width = if border_checked {
+        st.get("border_width").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let border_color = normalize_hex6(st.get("border_color").and_then(|x| x.as_str()).unwrap_or(""), "#000000");
+    let border_active = border_checked && border_width > 0.0;
+    let border_alpha = if border_active { 1.0 } else { 0.0 };
+
+    let shadow_checked = st.get("shadow_checked").and_then(|x| x.as_bool()).unwrap_or(false);
+    let shadow_color = normalize_hex6(st.get("shadow_color").and_then(|x| x.as_str()).unwrap_or(""), "#000000");
+    let shadow_alpha = if shadow_checked {
+        st.get("shadow_alpha").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let shadow_angle = st.get("shadow_angle").and_then(|x| x.as_f64()).unwrap_or(-45.0);
+    let shadow_distance = if shadow_checked {
+        st.get("shadow_distance").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let shadow_smoothing = if shadow_checked {
+        st.get("shadow_smoothing").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let shadow_diffuse = if shadow_checked {
+        st.get("shadow_diffuse").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let rad = shadow_angle.to_radians();
+    let shadow_point = json!({ "x": rad.cos(), "y": rad.sin() });
+
+    let frame_checked = st.get("frame_item_checked").and_then(|x| x.as_bool()).unwrap_or(false);
+    let bg_color = if frame_checked {
+        normalize_hex6(st.get("frame_color").and_then(|x| x.as_str()).unwrap_or(""), "#000000")
+    } else {
+        String::new()
+    };
+    let bg_alpha = if frame_checked {
+        st.get("frame_alpha").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let bg_style = if frame_checked {
+        st.get("frame_style").and_then(|x| x.as_i64()).unwrap_or(0)
+    } else {
+        0
+    };
+    let bg_round_radius = if frame_checked {
+        st.get("frame_angle").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let bg_width = if frame_checked {
+        st.get("frame_width").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let bg_height = if frame_checked {
+        st.get("frame_height").and_then(|x| x.as_f64()).unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let bg_h_off = if frame_checked {
+        st.get("frame_horizontal_offset").and_then(|x| x.as_f64()).unwrap_or(0.5)
+    } else {
+        0.5
+    };
+    let bg_v_off = if frame_checked {
+        st.get("frame_vertical_offset").and_then(|x| x.as_f64()).unwrap_or(0.5)
+    } else {
+        0.5
+    };
+
+    let alignment = st.get("alignment").and_then(|x| x.as_i64()).unwrap_or(1);
+    let line_spacing = st.get("line_spacing").and_then(|x| x.as_f64()).unwrap_or(0.02);
+    let letter_spacing = st.get("letter_spacing").and_then(|x| x.as_f64()).unwrap_or(0.0);
+
+    let check_flag = 7i64
+        | if border_active { 8 } else { 0 }
+        | if frame_checked { 16 } else { 0 }
+        | if shadow_checked { 32 } else { 0 };
+
+    let pos_checked = st.get("position_size_checked").and_then(|x| x.as_bool()).unwrap_or(true);
+    let scale_x = st.get("scale_x").and_then(|x| x.as_f64()).unwrap_or(1.0);
+    let scale_y = st.get("scale_y").and_then(|x| x.as_f64()).unwrap_or(1.0);
+    let transform_x = st.get("transform_x").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let transform_y = st.get("transform_y").and_then(|x| x.as_f64()).unwrap_or(-0.73);
+    let clip_scale = if pos_checked {
+        json!({ "x": scale_x, "y": scale_y })
+    } else {
+        Value::Null
+    };
+    let clip_transform = if pos_checked {
+        json!({ "x": transform_x, "y": transform_y })
+    } else {
+        Value::Null
+    };
+
+    let rgb = hex_to_rgb01(&text_color);
+    let mut style_map = serde_json::Map::new();
+    style_map.insert(
+        "fill".into(),
+        json!({
+            "alpha": text_alpha,
+            "content": {
+                "render_type": "solid",
+                "solid": {
+                    "alpha": 1.0,
+                    "color": rgb
+                }
+            }
+        }),
+    );
+    style_map.insert("size".into(), json!(font_size));
+    style_map.insert("useLetterColor".into(), Value::Bool(true));
+    if !font_path.is_empty() {
+        style_map.insert(
+            "font".into(),
+            json!({
+                "id": font_res_id,
+                "path": font_path
+            }),
+        );
+    }
+    if underline {
+        style_map.insert("underline".into(), Value::Bool(true));
+    }
+    if border_active {
+        let brgb = hex_to_rgb01(&border_color);
+        style_map.insert(
+            "strokes".into(),
+            json!([{
+                "content": {
+                    "render_type": "solid",
+                    "solid": {
+                        "alpha": 1.0,
+                        "color": brgb
+                    }
+                },
+                "mode": 0,
+                "width": border_width
+            }]),
+        );
+    }
+    if shadow_checked {
+        let srgb = hex_to_rgb01(&shadow_color);
+        style_map.insert(
+            "shadows".into(),
+            json!([{
+                "alpha": shadow_alpha,
+                "angle": shadow_angle,
+                "content": {
+                    "solid": {
+                        "color": srgb
+                    }
+                },
+                "diffuse": shadow_diffuse,
+                "distance": shadow_distance,
+                "feather": shadow_smoothing
+            }]),
+        );
+    }
+
+    let text_props = json!({
+        "text_color": text_color,
+        "text_alpha": text_alpha,
+        "global_alpha": global_alpha,
+        "font_size": font_size,
+        "font_path": font_path,
+        "font_title": font_name,
+        "font_name": font_name,
+        "font_id": font_res_id,
+        "font_resource_id": font_res_id,
+        "fonts": [],
+        "border_alpha": border_alpha,
+        "border_color": border_color,
+        "border_width": border_width,
+        "border_mode": 0,
+        "bold_width": bold_width,
+        "italic_degree": italic_degree,
+        "line_spacing": line_spacing,
+        "letter_spacing": letter_spacing,
+        "use_effect_default_color": false,
+        "check_flag": check_flag,
+        "alignment": alignment,
+        "has_shadow": shadow_checked,
+        "shadow_color": shadow_color,
+        "shadow_alpha": shadow_alpha,
+        "shadow_smoothing": shadow_smoothing,
+        "shadow_distance": shadow_distance,
+        "shadow_angle": shadow_angle,
+        "shadow_point": shadow_point,
+        "background_color": bg_color,
+        "background_alpha": bg_alpha,
+        "background_style": bg_style,
+        "background_round_radius": bg_round_radius,
+        "background_width": bg_width,
+        "background_height": bg_height,
+        "background_horizontal_offset": bg_h_off,
+        "background_vertical_offset": bg_v_off
+    });
+
+    Some(json!({
+        "id": format!("ccpreset:{}", stem),
+        "name": name,
+        "source_project": "CapCut Preset",
+        "is_capcut_preset": true,
+        "style": Value::Object(style_map),
+        "text_props": text_props,
+        "animation": Value::Null,
+        "clip_scale": clip_scale,
+        "clip_transform": clip_transform
+    }))
 }
 
 fn slugify(name: &str) -> String {
@@ -82,7 +431,110 @@ fn color_arr_to_hex(arr: &[Value]) -> Option<String> {
     Some(format!("#{:02x}{:02x}{:02x}", r, g, b))
 }
 
-pub fn list_templates_json(base_dir: &Path) -> String {
+fn tpl_value_to_row(v: &Value, id_fallback: &str, is_capcut_preset: bool) -> CaptionTemplateRow {
+    let id = v
+        .get("id")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(id_fallback)
+        .to_string();
+    let name = v
+        .get("name")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&id)
+        .to_string();
+    let tp = v.get("text_props");
+    let st = v.get("style");
+    let text_color = tp
+        .and_then(|o| o.get("text_color"))
+        .and_then(|x| x.as_str())
+        .filter(|s| s.starts_with('#'))
+        .map(|s| s.to_string())
+        .or_else(|| {
+            st.and_then(|s| s.pointer("/fill/content/solid/color"))
+                .and_then(|c| c.as_array())
+                .and_then(|a| color_arr_to_hex(a))
+        })
+        .unwrap_or_else(|| "#ffffff".into());
+    let stroke_color = st
+        .and_then(|s| s.pointer("/strokes/0/content/solid/color"))
+        .and_then(|c| c.as_array())
+        .and_then(|a| color_arr_to_hex(a))
+        .or_else(|| {
+            tp.and_then(|o| o.get("border_color"))
+                .and_then(|x| x.as_str())
+                .filter(|s| s.starts_with('#'))
+                .map(|s| {
+                    if s.len() >= 7 { s[..7].to_string() } else { s.to_string() }
+                })
+        })
+        .unwrap_or_else(|| "#000000".into());
+    let stroke_width = st
+        .and_then(|s| s.pointer("/strokes/0/width"))
+        .and_then(|x| x.as_f64())
+        .or_else(|| tp.and_then(|o| o.get("border_width")).and_then(|x| x.as_f64()))
+        .unwrap_or(0.0);
+    let font_size = tp
+        .and_then(|o| o.get("font_size"))
+        .and_then(|x| x.as_f64())
+        .or_else(|| st.and_then(|s| s.get("size")).and_then(|x| x.as_f64()))
+        .unwrap_or(8.0);
+    let font_path = tp
+        .and_then(|o| o.get("font_path"))
+        .and_then(|x| x.as_str())
+        .or_else(|| st.and_then(|s| s.pointer("/font/path")).and_then(|x| x.as_str()))
+        .unwrap_or("")
+        .to_string();
+    let font_name_low = tp
+        .and_then(|o| o.get("font_name"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let fp_low = font_path.to_lowercase();
+    let bold = tp.and_then(|o| o.get("bold_width")).and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.0
+        || fp_low.contains("b.ttf")
+        || fp_low.contains("bi.ttf")
+        || fp_low.contains("bold")
+        || font_name_low.contains("bold");
+    let italic = tp.and_then(|o| o.get("italic_degree")).and_then(|x| x.as_i64()).unwrap_or(0) > 0
+        || fp_low.contains("i.ttf")
+        || fp_low.contains("bi.ttf")
+        || fp_low.contains("italic")
+        || font_name_low.contains("italic");
+    let anim_id = if is_capcut_preset {
+        String::new()
+    } else {
+        v.get("animation")
+            .and_then(|a| a.get("resource_id"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let has_anim = !anim_id.is_empty();
+    let source_project = if is_capcut_preset {
+        "CapCut Preset".into()
+    } else {
+        v.get("source_project").and_then(|x| x.as_str()).unwrap_or("").to_string()
+    };
+    CaptionTemplateRow {
+        id,
+        name,
+        text_color,
+        stroke_color,
+        stroke_width,
+        font_size,
+        font_path,
+        bold,
+        italic,
+        has_anim,
+        anim_id,
+        source_project,
+        is_capcut_preset,
+    }
+}
+
+pub fn list_templates_json_with_presets(base_dir: &Path, presets_dir: Option<&Path>) -> String {
     seed_default_template_if_empty(base_dir);
     let dir = templates_dir(base_dir);
     let mut rows: Vec<CaptionTemplateRow> = Vec::new();
@@ -99,83 +551,42 @@ pub fn list_templates_json(base_dir: &Path) -> String {
             let Ok(v) = serde_json::from_str::<Value>(&txt) else {
                 continue;
             };
-            let name = v.get("name").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or(&id).to_string();
-            let tp = v.get("text_props");
-            let st = v.get("style");
-            let text_color = tp
-                .and_then(|o| o.get("text_color"))
-                .and_then(|x| x.as_str())
-                .filter(|s| s.starts_with('#'))
-                .map(|s| s.to_string())
-                .or_else(|| {
-                    st.and_then(|s| s.pointer("/fill/content/solid/color"))
-                        .and_then(|c| c.as_array())
-                        .and_then(|a| color_arr_to_hex(a))
-                })
-                .unwrap_or_else(|| "#ffffff".into());
-            let stroke_color = st
-                .and_then(|s| s.pointer("/strokes/0/content/solid/color"))
-                .and_then(|c| c.as_array())
-                .and_then(|a| color_arr_to_hex(a))
-                .or_else(|| {
-                    tp.and_then(|o| o.get("border_color"))
-                        .and_then(|x| x.as_str())
-                        .filter(|s| s.starts_with('#'))
-                        .map(|s| {
-                            if s.len() >= 7 { s[..7].to_string() } else { s.to_string() }
-                        })
-                })
-                .unwrap_or_else(|| "#000000".into());
-            let stroke_width = st
-                .and_then(|s| s.pointer("/strokes/0/width"))
-                .and_then(|x| x.as_f64())
-                .or_else(|| tp.and_then(|o| o.get("border_width")).and_then(|x| x.as_f64()))
-                .unwrap_or(0.0);
-            let font_size = tp
-                .and_then(|o| o.get("font_size"))
-                .and_then(|x| x.as_f64())
-                .or_else(|| st.and_then(|s| s.get("size")).and_then(|x| x.as_f64()))
-                .unwrap_or(8.0);
-            let font_path = tp
-                .and_then(|o| o.get("font_path"))
-                .and_then(|x| x.as_str())
-                .or_else(|| st.and_then(|s| s.pointer("/font/path")).and_then(|x| x.as_str()))
-                .unwrap_or("")
-                .to_string();
-            let bold = tp.and_then(|o| o.get("bold_width")).and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.0
-                || font_path.to_lowercase().contains("b.ttf")
-                || font_path.to_lowercase().contains("bi.ttf")
-                || font_path.to_lowercase().contains("bold");
-            let italic = tp.and_then(|o| o.get("italic_degree")).and_then(|x| x.as_i64()).unwrap_or(0) > 0
-                || font_path.to_lowercase().contains("i.ttf")
-                || font_path.to_lowercase().contains("bi.ttf")
-                || font_path.to_lowercase().contains("italic");
-            let anim_id = v
-                .get("animation")
-                .and_then(|a| a.get("resource_id"))
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            let has_anim = !anim_id.is_empty();
-            let source_project = v.get("source_project").and_then(|x| x.as_str()).unwrap_or("").to_string();
-            rows.push(CaptionTemplateRow {
-                id,
-                name,
-                text_color,
-                stroke_color,
-                stroke_width,
-                font_size,
-                font_path,
-                bold,
-                italic,
-                has_anim,
-                anim_id,
-                source_project,
-            });
+            let mut row = tpl_value_to_row(&v, &id, false);
+            row.id = id;
+            rows.push(row);
+        }
+    }
+    if let Some(pdir) = presets_dir {
+        if pdir.is_dir() {
+            if let Ok(rd) = fs::read_dir(pdir) {
+                for ent in rd.flatten() {
+                    let p = ent.path();
+                    if p.extension().and_then(|e| e.to_str()) != Some("textpreset") {
+                        continue;
+                    }
+                    let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                    if stem.is_empty() {
+                        continue;
+                    }
+                    let Ok(txt) = fs::read_to_string(&p) else {
+                        continue;
+                    };
+                    let Ok(v) = serde_json::from_str::<Value>(&txt) else {
+                        continue;
+                    };
+                    if let Some(tpl) = convert_textpreset_to_tpl(&stem, &v) {
+                        rows.push(tpl_value_to_row(&tpl, &format!("ccpreset:{}", stem), true));
+                    }
+                }
+            }
         }
     }
     rows.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into())
+}
+
+pub fn list_templates_json(base_dir: &Path) -> String {
+    list_templates_json_with_presets(base_dir, capcut_online_presets_dir().as_deref())
 }
 
 fn resolve_text_id(draft: &Value, seg_mid: &str) -> String {
@@ -360,6 +771,7 @@ pub fn save_template_from_project(
     let keep_keys = [
         "text_color",
         "text_alpha",
+        "global_alpha",
         "font_size",
         "font_path",
         "font_title",
@@ -374,6 +786,7 @@ pub fn save_template_from_project(
         "bold_width",
         "italic_degree",
         "line_spacing",
+        "letter_spacing",
         "use_effect_default_color",
         "check_flag",
         "alignment",
@@ -385,10 +798,15 @@ pub fn save_template_from_project(
         "shadow_smoothing",
         "shadow_distance",
         "shadow_angle",
+        "shadow_point",
         "background_color",
         "background_alpha",
         "background_style",
         "background_round_radius",
+        "background_width",
+        "background_height",
+        "background_horizontal_offset",
+        "background_vertical_offset",
     ];
     let mut text_props = serde_json::Map::new();
     for k in keep_keys {
@@ -423,6 +841,7 @@ pub fn save_template_from_project(
         "style": style0,
         "text_props": text_props,
         "animation": if include_anim { anim_opt.cloned().unwrap_or(Value::Null) } else { Value::Null },
+        "clip_scale": clip_opt.and_then(|c| c.get("scale")).cloned().unwrap_or(Value::Null),
         "clip_transform": clip_opt.and_then(|c| c.get("transform")).cloned().unwrap_or_else(|| json!({"x": 0.0, "y": -0.73})),
     });
 
@@ -433,6 +852,9 @@ pub fn save_template_from_project(
 
 pub fn delete_template(base_dir: &Path, id: &str) -> Result<(), String> {
     let safe_id = id.trim();
+    if safe_id.starts_with("ccpreset:") {
+        return Err("Delete CapCut presets in Text -> Yours -> Presets".into());
+    }
     if safe_id.is_empty() || safe_id.contains('\\') || safe_id.contains('/') || safe_id.contains("..") {
         return Err("Invalid template id".into());
     }
@@ -443,22 +865,39 @@ pub fn delete_template(base_dir: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn apply_template_to_file(
+pub fn apply_template_to_file_with_presets(
     base_dir: &Path,
+    presets_dir: Option<&Path>,
     tpl_id: &str,
     project_dir: &Path,
     out_path_override: Option<&Path>,
     include_anim: bool,
 ) -> Result<usize, String> {
     let safe_id = tpl_id.trim();
-    if safe_id.is_empty() || safe_id.contains('\\') || safe_id.contains('/') || safe_id.contains("..") {
+    if safe_id.is_empty() {
         return Err("Invalid template id".into());
     }
-    let tpl_path = templates_dir(base_dir).join(format!("{}.json", safe_id));
-    let tpl_txt = fs::read_to_string(&tpl_path)
-        .map_err(|e| format!("Template not found: {}", e))?;
-    let tpl: Value = serde_json::from_str(&tpl_txt)
-        .map_err(|e| format!("Invalid template JSON: {}", e))?;
+    let tpl: Value = if let Some(stem) = safe_id.strip_prefix("ccpreset:") {
+        if stem.is_empty() || stem.contains('\\') || stem.contains('/') || stem.contains("..") {
+            return Err("Invalid template id".into());
+        }
+        let pdir = presets_dir.ok_or("CapCut presets folder not found")?;
+        let ppath = pdir.join(format!("{}.textpreset", stem));
+        let ptxt = fs::read_to_string(&ppath)
+            .map_err(|e| format!("Preset not found: {}", e))?;
+        let pval: Value = serde_json::from_str(&ptxt)
+            .map_err(|e| format!("Invalid preset JSON: {}", e))?;
+        convert_textpreset_to_tpl(stem, &pval).ok_or("Invalid CapCut preset")?
+    } else {
+        if safe_id.contains('\\') || safe_id.contains('/') || safe_id.contains("..") {
+            return Err("Invalid template id".into());
+        }
+        let tpl_path = templates_dir(base_dir).join(format!("{}.json", safe_id));
+        let tpl_txt = fs::read_to_string(&tpl_path)
+            .map_err(|e| format!("Template not found: {}", e))?;
+        serde_json::from_str(&tpl_txt)
+            .map_err(|e| format!("Invalid template JSON: {}", e))?
+    };
 
     let dc_path = freshest_draft_path(project_dir);
     let root_dc_path = project_dir.join("draft_content.json");
@@ -472,6 +911,8 @@ pub fn apply_template_to_file(
 
     let tpl_style = tpl.get("style").cloned().unwrap_or_else(|| json!({}));
     let tpl_props = tpl.get("text_props").and_then(|v| v.as_object()).cloned();
+    let tpl_scale = tpl.get("clip_scale").filter(|v| v.is_object()).cloned();
+    let tpl_transform = tpl.get("clip_transform").filter(|v| v.is_object()).cloned();
     let tpl_anim = if include_anim {
         tpl.get("animation").filter(|v| v.is_object()).cloned()
     } else {
@@ -602,7 +1043,7 @@ pub fn apply_template_to_file(
         }
     }
 
-    if !new_refs.is_empty() {
+    if !new_refs.is_empty() || tpl_scale.is_some() || tpl_transform.is_some() {
         if let Some(tracks) = draft.get_mut("tracks").and_then(|v| v.as_array_mut()) {
             for tr in tracks {
                 if tr.get("type").and_then(|v| v.as_str()) != Some("text") {
@@ -611,6 +1052,21 @@ pub fn apply_template_to_file(
                 if let Some(segs) = tr.get_mut("segments").and_then(|v| v.as_array_mut()) {
                     for seg in segs {
                         let sid = seg.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        if tpl_scale.is_some() || tpl_transform.is_some() {
+                            if let Some(seg_obj) = seg.as_object_mut() {
+                                if !seg_obj.get("clip").map(|c| c.is_object()).unwrap_or(false) {
+                                    seg_obj.insert("clip".into(), json!({}));
+                                }
+                                if let Some(clip_obj) = seg_obj.get_mut("clip").and_then(|c| c.as_object_mut()) {
+                                    if let Some(ref sc) = tpl_scale {
+                                        clip_obj.insert("scale".into(), sc.clone());
+                                    }
+                                    if let Some(ref tf) = tpl_transform {
+                                        clip_obj.insert("transform".into(), tf.clone());
+                                    }
+                                }
+                            }
+                        }
                         for (want_sid, nid) in &new_refs {
                             if sid == *want_sid {
                                 if let Some(arr) = seg.get_mut("extra_material_refs").and_then(|v| v.as_array_mut()) {
@@ -635,4 +1091,191 @@ pub fn apply_template_to_file(
         sync_timeline_copies(project_dir, out_bytes);
     }
     Ok(applied)
+}
+
+pub fn apply_template_to_file(
+    base_dir: &Path,
+    tpl_id: &str,
+    project_dir: &Path,
+    out_path_override: Option<&Path>,
+    include_anim: bool,
+) -> Result<usize, String> {
+    apply_template_to_file_with_presets(
+        base_dir,
+        capcut_online_presets_dir().as_deref(),
+        tpl_id,
+        project_dir,
+        out_path_override,
+        include_anim,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_and_applies_capcut_textpreset() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = env::temp_dir().join(format!("captify_tpl_test_{}", ts));
+        let base_dir = tmp.join("base");
+        let presets_dir = tmp.join("presets");
+        let proj_dir = tmp.join("proj");
+        let tl_dir = proj_dir.join("Timelines").join("TL1");
+        let patch_dir = tl_dir.join("attachment").join("patch");
+        fs::create_dir_all(&base_dir).unwrap();
+        fs::create_dir_all(&presets_dir).unwrap();
+        fs::create_dir_all(&patch_dir).unwrap();
+
+        let preset_json = json!({
+            "content": "example exactly",
+            "name": "Text presets1",
+            "resources": [{
+                "file_path": "C:/WINDOWS/Fonts/trebucbi.ttf",
+                "panel": "fonts",
+                "resource_id": ""
+            }],
+            "style": {
+                "alignment": 1,
+                "border_color": "#000000",
+                "border_item_checked": true,
+                "border_width": 0.05999999865889549,
+                "color": "#e10000",
+                "font_name": "Trebuchet MS Bold Italic",
+                "font_resource_id": "",
+                "font_size": 9.5,
+                "frame_item_checked": false,
+                "global_alpha": 0.8787185354691076,
+                "has_bold_width": false,
+                "has_underline": false,
+                "italic_degree": 0,
+                "letter_spacing": 0.0,
+                "line_spacing": 0.02,
+                "position_size_checked": true,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "shadow_alpha": 0.8855835199356079,
+                "shadow_angle": -29.0,
+                "shadow_checked": true,
+                "shadow_color": "#000000",
+                "shadow_diffuse": 0.0,
+                "shadow_distance": 5.542042255401611,
+                "shadow_smoothing": 0.4381919838488102,
+                "text_alpha": 1.0,
+                "transform_x": 0.0,
+                "transform_y": -0.73
+            },
+            "type": 1,
+            "version": 6
+        });
+        let stem = "7691769228130549761Text presets1";
+        fs::write(
+            presets_dir.join(format!("{}.textpreset", stem)),
+            serde_json::to_string(&preset_json).unwrap(),
+        )
+        .unwrap();
+
+        let listed_str = list_templates_json_with_presets(&base_dir, Some(&presets_dir));
+        let listed: Vec<CaptionTemplateRow> = serde_json::from_str(&listed_str).unwrap();
+        let row = listed
+            .iter()
+            .find(|r| r.id == format!("ccpreset:{}", stem))
+            .expect("preset row missing");
+        assert!(row.is_capcut_preset);
+        assert_eq!(row.text_color, "#e10000");
+        assert!(row.bold);
+        assert!(row.italic);
+        assert!(!row.has_anim);
+
+        let content_obj = json!({
+            "text": "hello world",
+            "styles": [{ "range": [0, 11], "size": 5.0 }]
+        });
+        let draft_obj = json!({
+            "materials": {
+                "texts": [{
+                    "id": "T1",
+                    "text_color": "#ffffff",
+                    "use_effect_default_color": true,
+                    "content": serde_json::to_string(&content_obj).unwrap()
+                }],
+                "material_animations": [{
+                    "id": "A1",
+                    "type": "sticker_animation",
+                    "animations": [{
+                        "type": "caption",
+                        "resource_id": "7366616094850683409"
+                    }]
+                }]
+            },
+            "tracks": [{
+                "type": "text",
+                "segments": [{
+                    "id": "S1",
+                    "material_id": "T1",
+                    "extra_material_refs": ["A1"],
+                    "target_timerange": { "duration": 2000000 },
+                    "clip": {
+                        "scale": { "x": 1.0, "y": 1.0 },
+                        "transform": { "x": 0.0, "y": 0.0 }
+                    }
+                }]
+            }]
+        });
+        let draft_str = serde_json::to_string(&draft_obj).unwrap();
+        fs::write(proj_dir.join("draft_content.json"), &draft_str).unwrap();
+        fs::write(tl_dir.join("draft_content.json"), &draft_str).unwrap();
+        let mini_patch = patch_dir.join("mini_draft.json");
+        fs::write(&mini_patch, "{}").unwrap();
+
+        let applied = apply_template_to_file_with_presets(
+            &base_dir,
+            Some(&presets_dir),
+            &format!("ccpreset:{}", stem),
+            &proj_dir,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(applied, 1);
+        assert!(!mini_patch.exists());
+
+        for path in [
+            proj_dir.join("draft_content.json"),
+            tl_dir.join("draft_content.json"),
+        ] {
+            let out: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            let t0 = &out["materials"]["texts"][0];
+            assert_eq!(t0["text_color"], "#e10000");
+            assert_eq!(t0["font_path"], "C:/WINDOWS/Fonts/trebucbi.ttf");
+            assert_eq!(t0["border_alpha"], 1.0);
+            assert!((t0["border_width"].as_f64().unwrap() - 0.06).abs() < 0.001);
+            assert_eq!(t0["has_shadow"], true);
+            assert!((t0["global_alpha"].as_f64().unwrap() - 0.8787185354691076).abs() < 0.001);
+            assert_eq!(t0["use_effect_default_color"], false);
+            assert_eq!(t0["check_flag"], 47);
+
+            let c: Value = serde_json::from_str(t0["content"].as_str().unwrap()).unwrap();
+            let s0 = &c["styles"][0];
+            assert_eq!(s0["range"], json!([0, 11]));
+            assert!(s0["strokes"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
+            assert!(s0["shadows"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
+
+            let seg = &out["tracks"][0]["segments"][0];
+            assert_eq!(seg["clip"]["transform"]["y"], -0.73);
+            assert_eq!(seg["clip"]["scale"]["x"], 1.0);
+
+            let anims = out["materials"]["material_animations"][0]["animations"]
+                .as_array()
+                .unwrap();
+            assert!(anims.is_empty());
+        }
+
+        assert!(delete_template(&base_dir, &format!("ccpreset:{}", stem)).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

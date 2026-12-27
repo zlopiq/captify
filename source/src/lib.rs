@@ -1328,6 +1328,8 @@ struct QtApi {
     fn_qver: unsafe extern "C" fn() -> *const c_char,
     fn_qml_engine: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
     fn_qml_ctx: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    fn_root_ctx: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+    fn_set_ctx_prop: Option<unsafe extern "C" fn(*mut c_void, *const QStringRaw, *mut c_void)>,
     fn_comp_new: unsafe extern "C" fn(*mut QQmlCompRaw, *mut c_void, *mut c_void) -> *mut QQmlCompRaw,
     fn_comp_drop: unsafe extern "C" fn(*mut QQmlCompRaw),
     fn_comp_setdata: unsafe extern "C" fn(*mut QQmlCompRaw, *const QByteArrayRaw, *const QUrlRaw),
@@ -1458,6 +1460,9 @@ struct RuntimeState {
     tpl_list_json: String,
     tpl_status: String,
     tpl_rev: u64,
+    bound_hook_ptr: usize,
+    bound_hook_engines: HashSet<usize>,
+    last_tpl_dir_sig: u64,
     meta_color_props: HashMap<usize, Vec<(i32, bool)>>,
     orig_colors: HashMap<(usize, i32), String>,
     written_props: HashSet<(usize, i32)>,
@@ -1621,6 +1626,14 @@ unsafe fn load_qt_api() -> Option<QtApi> {
         fn_qver: sym!(hc, b"qVersion\0"),
         fn_qml_engine: sym!(hm, b"?qmlEngine@@YAPEAVQQmlEngine@@PEBVQObject@@@Z\0"),
         fn_qml_ctx: sym!(hm, b"?qmlContext@@YAPEAVQQmlContext@@PEBVQObject@@@Z\0"),
+        fn_root_ctx: {
+            let p = GetProcAddress(hm, b"?rootContext@QQmlEngine@@QEBAPEAVQQmlContext@@XZ\0".as_ptr() as *const c_char);
+            if p.is_null() { None } else { Some(std::mem::transmute(p)) }
+        },
+        fn_set_ctx_prop: {
+            let p = GetProcAddress(hm, b"?setContextProperty@QQmlContext@@QEAAXAEBVQString@@PEAVQObject@@@Z\0".as_ptr() as *const c_char);
+            if p.is_null() { None } else { Some(std::mem::transmute(p)) }
+        },
         fn_comp_new: sym!(hm, b"??0QQmlComponent@@QEAA@PEAVQQmlEngine@@PEAVQObject@@@Z\0"),
         fn_comp_drop: sym!(hm, b"??1QQmlComponent@@UEAA@XZ\0"),
         fn_comp_setdata: sym!(hm, b"?setData@QQmlComponent@@QEAAXAEBVQByteArray@@AEBVQUrl@@@Z\0"),
@@ -1724,6 +1737,24 @@ unsafe fn get_prop_str(api: &QtApi, obj: *mut c_void, name_nul: &[u8]) -> String
 unsafe fn set_win_bg_color(api: &QtApi, win: *mut c_void, hex: &str) {
     let qcol = make_qcolor(api, hex);
     (api.fn_set_wcol)(win, &qcol);
+}
+
+unsafe fn set_engine_ctx_obj(api: &QtApi, eng: *mut c_void, name: &str, obj: *mut c_void) -> bool {
+    let (Some(f_rc), Some(f_sc)) = (api.fn_root_ctx, api.fn_set_ctx_prop) else {
+        return false;
+    };
+    if eng.is_null() {
+        return false;
+    }
+    let ctx = f_rc(eng);
+    if ctx.is_null() {
+        return false;
+    }
+    let mut qs = QStringRaw { d: null_mut(), ptr: null(), size: 0 };
+    (api.fn_qstr)(&mut qs, name.as_ptr() as *const c_char, name.len() as isize);
+    f_sc(ctx, &qs, obj);
+    (api.fn_qstr_drop)(&mut qs);
+    true
 }
 
 fn safe_opaque_hex(hex: &str) -> String {
@@ -2801,17 +2832,17 @@ unsafe fn find_named_item_in_tree(api: &QtApi, root: *mut c_void, target: &str) 
     null_mut()
 }
 
-unsafe fn ensure_url_interceptor(api: &QtApi, st: &mut RuntimeState, win: *mut c_void, root: *mut c_void) {
+unsafe fn ensure_url_interceptor(api: &QtApi, st: &mut RuntimeState, win: *mut c_void, root: *mut c_void) -> usize {
     let mut eng = (api.fn_qml_engine)(win);
     if eng.is_null() {
         eng = find_qml_engine_in_tree(api, root).0;
     }
     if eng.is_null() {
-        return;
+        return 0;
     }
     let ek = eng as usize;
     if !st.hooked_engines.insert(ek) {
-        return;
+        return ek;
     }
     let _ = INTERCEPT_CTX.set(InterceptorCtx {
         base_dir: st.base_dir.clone(),
@@ -2825,6 +2856,7 @@ unsafe fn ensure_url_interceptor(api: &QtApi, st: &mut RuntimeState, win: *mut c
     let ptr = &raw mut URL_INTERCEPTOR as *mut c_void;
     (api.fn_add_url_int)(eng, ptr);
     cce_log(&st.base_dir, &format!("Installed QQmlAbstractUrlInterceptor on engine {:#x}", ek));
+    ek
 }
 
 unsafe fn try_inject_native_bar(
@@ -3457,6 +3489,7 @@ fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) 
     let base = st.base_dir.clone();
     match op {
         "list" => {
+            st.last_tpl_dir_sig = caption_tpl::templates_dir_sig(&base);
             st.tpl_list_json = caption_tpl::list_templates_json(&base);
             st.tpl_rev = st.tpl_rev.wrapping_add(1);
         }
@@ -3466,6 +3499,7 @@ fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) 
             if let Some((pn, pd)) = detect_active_project_dir(proj_title) {
                 match caption_tpl::save_template_from_project(&base, name, &pn, &pd, include_anim) {
                     Ok((_id, dname)) => {
+                        st.last_tpl_dir_sig = caption_tpl::templates_dir_sig(&base);
                         st.tpl_list_json = caption_tpl::list_templates_json(&base);
                         st.tpl_status = format!("Saved \"{}\"", dname);
                         cce_log(&base, &format!("Caption template saved: {} (from {}, anim={})", dname, pn, include_anim));
@@ -3486,6 +3520,7 @@ fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) 
             if let Err(e) = caption_tpl::delete_template(&base, id) {
                 st.tpl_status = e;
             } else {
+                st.last_tpl_dir_sig = caption_tpl::templates_dir_sig(&base);
                 st.tpl_list_json = caption_tpl::list_templates_json(&base);
                 st.tpl_status = "Deleted template".into();
             }
@@ -4118,6 +4153,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
     let mut settings_hwnd: usize = 0;
     let mut scanned_cnt: usize = 0;
     let mut alive_wins = HashSet::new();
+    let mut live_engines = HashSet::new();
     let mut editor_win_info: Option<(usize, usize, String)> = None;
     let mut clicked_captify: Option<(usize, usize, bool)> = None;
     let mut clicked_cce: Option<(usize, usize, String, CceStartOpts)> = None;
@@ -4274,7 +4310,10 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                 continue;
             }
             if is_home || is_editor || is_settings || is_export {
-                ensure_url_interceptor(api, &mut st, w, root);
+                let ek = ensure_url_interceptor(api, &mut st, w, root);
+                if ek != 0 {
+                    live_engines.insert(ek);
+                }
             }
 
             let mut newly_injected = false;
@@ -4623,6 +4662,37 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
     }
     st.prev_alive_wins = alive_wins;
 
+    st.bound_hook_engines.retain(|e| live_engines.contains(e));
+    let ed_hook_ptr = st.injected_bars.values().find(|b| b.is_editor).map(|b| b.item_ptr).unwrap_or(0);
+    let need_rebind = ed_hook_ptr != st.bound_hook_ptr
+        || (ed_hook_ptr != 0 && live_engines.iter().any(|e| !st.bound_hook_engines.contains(e)));
+    if need_rebind && !live_engines.is_empty() {
+        let mut bound = HashSet::new();
+        for &ek in &live_engines {
+            if set_engine_ctx_obj(api, ek as *mut c_void, "captifyHook", ed_hook_ptr as *mut c_void) {
+                if ed_hook_ptr != 0 {
+                    bound.insert(ek);
+                }
+            }
+        }
+        st.bound_hook_ptr = ed_hook_ptr;
+        st.bound_hook_engines = bound;
+        if ed_hook_ptr != 0 {
+            cce_log(&st.base_dir, &format!("Bound captifyHook={:#x} on {} engine(s)", ed_hook_ptr, st.bound_hook_engines.len()));
+        }
+    } else if ed_hook_ptr == 0 && st.bound_hook_ptr != 0 {
+        st.bound_hook_ptr = 0;
+        st.bound_hook_engines.clear();
+    }
+    if st.ticks % 10 == 0 {
+        let tsig = caption_tpl::templates_dir_sig(&st.base_dir);
+        if tsig != st.last_tpl_dir_sig {
+            st.last_tpl_dir_sig = tsig;
+            st.tpl_list_json = caption_tpl::list_templates_json(&st.base_dir);
+            st.tpl_rev = st.tpl_rev.wrapping_add(1);
+        }
+    }
+
     if need_lv_apply {
         apply_lv_colors(api, &mut st);
     }
@@ -4873,6 +4943,7 @@ pub extern "C" fn qt_plugin_query_metadata() -> *const u8 {
 pub extern "C" fn qt_plugin_instance() -> *mut c_void {
     let base_dir = detect_base_dir();
     let initial_tpls = caption_tpl::list_templates_json(&base_dir);
+    let initial_tpl_sig = caption_tpl::templates_dir_sig(&base_dir);
     let _ = RT.set(Mutex::new(RuntimeState {
         base_dir,
         api: None,
@@ -4898,6 +4969,9 @@ pub extern "C" fn qt_plugin_instance() -> *mut c_void {
         tpl_list_json: initial_tpls,
         tpl_status: String::new(),
         tpl_rev: 1,
+        bound_hook_ptr: 0,
+        bound_hook_engines: HashSet::new(),
+        last_tpl_dir_sig: initial_tpl_sig,
         meta_color_props: HashMap::new(),
         orig_colors: HashMap::new(),
         written_props: HashSet::new(),

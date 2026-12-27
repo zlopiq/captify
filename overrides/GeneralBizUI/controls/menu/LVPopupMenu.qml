@@ -96,9 +96,15 @@ LVMenu {
     }
     
     function captifyFindHook() {
+        try {
+            if (typeof captifyHook !== "undefined" && captifyHook) return captifyHook
+        } catch (eg) {}
         var starts = []
         try {
             var win = root.Window.window
+            if (win && win.transientParent && win.transientParent.contentItem) {
+                starts.push(win.transientParent.contentItem)
+            }
             if (win && win.contentItem) starts.push(win.contentItem)
         } catch (e0) {}
         try {

@@ -50,6 +50,12 @@ QUIShapeRectangle {
 
     function findCaptifyHook() {
         if (captifyDestroying) return null
+        try {
+            if (typeof captifyHook !== "undefined" && captifyHook) {
+                captifyHookRef = captifyHook
+                return captifyHook
+            }
+        } catch (eg) {}
         if (captifyHookRef) {
             try {
                 if (captifyHookRef.objectName === "CaptifyTitleHook") return captifyHookRef
@@ -710,7 +716,25 @@ QUIShapeRectangle {
                                 }
 
                                 Rectangle {
-                                    visible: maCard.containsMouse || maDel.containsMouse
+                                    visible: !!modelData.is_capcut_preset && !modelData.has_anim
+                                    anchors.left: parent.left
+                                    anchors.top: parent.top
+                                    anchors.margins: 3
+                                    width: 34
+                                    height: 12
+                                    radius: 3
+                                    color: "#2f3542"
+                                    Text {
+                                        anchors.centerIn: parent
+                                        text: "Preset"
+                                        color: "#e2e8f0"
+                                        font.pixelSize: 8
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
+
+                                Rectangle {
+                                    visible: !modelData.is_capcut_preset && (maCard.containsMouse || maDel.containsMouse)
                                     anchors.right: parent.right
                                     anchors.top: parent.top
                                     anchors.margins: 3
@@ -780,8 +804,7 @@ QUIShapeRectangle {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     visible: root.myTemplates.length === 0
-                    text: "No saved templates yet.
-Right-click a caption -> Save caption template"
+                    text: "No saved templates yet.\nSave via CapCut's 'Save as preset', '+ Save', or right-click a caption."
                     color: LVColor.Grey5_Text_Tertiary
                     font.pixelSize: 11
                 }

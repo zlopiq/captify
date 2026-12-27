@@ -122,35 +122,84 @@ LVMenu {
         return null
     }
 
-    function captifyHasCaptionCtx(list) {
-        if (!list) return false
+    function captifyCollectMenuText(list, out, depth) {
+        if (!list || depth > 3) return
         for (var i = 0; i < list.length; i++) {
             var it = list[i]
             if (!it) continue
-            var tx = ""
-            try { tx += " " + (it.text || "") } catch (e0) {}
-            try { tx += " " + (it.functionName || "") } catch (e1) {}
-            try { tx += " " + (it.desc || "") } catch (e2) {}
-            tx = tx.toLowerCase()
+            var s = ""
+            try { s += " " + (it.text || "") } catch (e0) {}
+            try { s += " " + (it.functionName || "") } catch (e1) {}
+            try { s += " " + (it.desc || "") } catch (e2) {}
+            if (s.length > 0) out.push(s.toLowerCase())
+            try {
+                if (it.subItems && it.subItems.length > 0) {
+                    captifyCollectMenuText(it.subItems, out, depth + 1)
+                }
+            } catch (e3) {}
+        }
+    }
+
+    function captifyHasCaptionCtx(list) {
+        if (!list) return false
+        var parts = []
+        captifyCollectMenuText(list, parts, 0)
+        if (parts.length === 0) return false
+        var hasTextHit = false
+        var hasCompound = false
+        var hasMediaOnly = false
+        for (var i = 0; i < parts.length; i++) {
+            var tx = parts[i]
             if (
                 tx.indexOf("caption") >= 0
                 || tx.indexOf("subtitle") >= 0
+                || tx.indexOf("text-to-speech") >= 0
                 || tx.indexOf("text to speech") >= 0
+                || tx.indexOf("speech to text") >= 0
+                || tx.indexOf("speech-to-text") >= 0
                 || tx.indexOf("edit text") >= 0
                 || tx.indexOf("text template") >= 0
                 || tx.indexOf("split text") >= 0
                 || tx.indexOf("lyric") >= 0
-                || tx.indexOf("speech to text") >= 0
+                || tx.indexOf("readaloud") >= 0
+                || tx.indexOf("read aloud") >= 0
+                || tx.indexOf("text_to_speech") >= 0
+                || tx.indexOf("recognize") >= 0
                 || tx.indexOf("apply to all") >= 0
                 || tx.indexOf("save as preset") >= 0
-                || tx.indexOf("text_to_speech") >= 0
-                || tx.indexOf("readaloud") >= 0
-                || tx.indexOf("recognize") >= 0
+                || tx.indexOf("save preset") >= 0
+                || tx.indexOf("convert to subtitle") >= 0
+                || tx.indexOf("convert to caption") >= 0
+                || tx.indexOf("export captions") >= 0
+                || tx.indexOf("auto-caption") >= 0
             ) {
-                return true
+                hasTextHit = true
+            }
+            if (tx.indexOf("compound") >= 0 || tx.indexOf("segmentcombination") >= 0) {
+                hasCompound = true
+            }
+            if (
+                tx.indexOf("extract audio") >= 0
+                || tx.indexOf("separate audio") >= 0
+                || tx.indexOf("replace clip") >= 0
+                || tx.indexOf("replace video") >= 0
+                || tx.indexOf("freeze") >= 0
+                || tx.indexOf("reverse") >= 0
+                || tx.indexOf("mirror") >= 0
+                || tx.indexOf("crop") >= 0
+                || tx.indexOf("motion blur") >= 0
+                || tx.indexOf("stabilize") >= 0
+                || tx.indexOf("optical flow") >= 0
+                || tx.indexOf("noise reduction") >= 0
+                || tx.indexOf("vocal isolation") >= 0
+                || tx.indexOf("extract_audio") >= 0
+                || tx.indexOf("beats") >= 0
+            ) {
+                hasMediaOnly = true
             }
         }
-        return false
+        if (hasTextHit) return true
+        return hasCompound && !hasMediaOnly
     }
 
     function hasChecked(items) {
@@ -224,7 +273,7 @@ LVMenu {
             container.itemArray.push(sepCap);
             let saveAct = root.delegate.createObject(container, {
                 modelData: {
-                    text: "Save caption template",
+                    text: "Save as caption template",
                     enabled: true,
                     checked: false,
                     itemVisible: true,

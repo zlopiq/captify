@@ -14,6 +14,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 type HWND = isize;
@@ -266,7 +267,48 @@ extern "system" {
 #[link(name = "shell32")]
 extern "system" {
     fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+    fn SHCreateItemFromParsingName(
+        psz_path: *const u16,
+        pbc: *mut c_void,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> i32;
 }
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoInitializeEx(pv_reserved: *mut c_void, dw_coinit: u32) -> i32;
+    fn CoUninitialize();
+    fn CoCreateInstance(
+        rclsid: *const GUID,
+        punk_outer: *mut c_void,
+        cls_ctx: u32,
+        riid: *const GUID,
+        ppv: *mut *mut c_void,
+    ) -> i32;
+    fn CoTaskMemFree(pv: *mut c_void);
+}
+
+const CLSID_FILE_OPEN_DIALOG: GUID = GUID {
+    data1: 0xDC1C5A9C,
+    data2: 0xE88A,
+    data3: 0x4DDE,
+    data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
+};
+const IID_IFILE_OPEN_DIALOG: GUID = GUID {
+    data1: 0xD57C7288,
+    data2: 0xD4AD,
+    data3: 0x4768,
+    data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+};
+const IID_ISHELL_ITEM: GUID = GUID {
+    data1: 0x43826D1E,
+    data2: 0xE718,
+    data3: 0x42EE,
+    data4: [0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE],
+};
+
+static PICK_DIR_OPEN: AtomicBool = AtomicBool::new(false);
 
 const WS_POPUP: DWORD = 0x80000000;
 const SW_SHOW: i32 = 5;
@@ -302,11 +344,12 @@ const IDC_HAND: *const u16 = 32649 as *const u16;
 const IDC_ARROW: *const u16 = 32512 as *const u16;
 const ERROR_ALREADY_EXISTS: DWORD = 183;
 const CREATE_NO_WINDOW: DWORD = 0x08000000;
+const DETACHED_PROCESS: DWORD = 0x00000008;
 const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.13";
+const VERSION: &str = "1.2.14";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -387,7 +430,6 @@ struct CapCutVer {
     dir_path: PathBuf,
     qt_major: u8,
     qt_minor: u8,
-    qt_str: String,
 }
 
 #[derive(Clone, Copy)]
@@ -686,14 +728,13 @@ fn detect_latest_capcut() -> Option<CapCutVer> {
     }
     found.sort_by(|a, b| b.0.cmp(&a.0));
     found.into_iter().next().map(|(_v, vstr, exe, dir, qt)| {
-        let (maj, min, qstr) = detect_qt_version(&qt);
+        let (maj, min, _qstr) = detect_qt_version(&qt);
         CapCutVer {
             ver_str: vstr,
             exe_path: exe,
             dir_path: dir,
             qt_major: maj,
             qt_minor: min,
-            qt_str: qstr,
         }
     })
 }
@@ -811,9 +852,124 @@ fn lnk_points_to_captify(lnk: &Path) -> bool {
 }
 
 fn is_shortcut_installed(base_dir: &Path) -> bool {
-    capcut_shortcut_targets(base_dir)
-        .iter()
-        .any(|(lnk, _, _)| lnk_points_to_captify(lnk))
+    base_dir.join("Captify.exe").is_file()
+        && capcut_shortcut_targets(base_dir)
+            .iter()
+            .any(|(lnk, _, _)| lnk_points_to_captify(lnk))
+}
+
+fn normalize_picked_install_dir(picked: &Path) -> PathBuf {
+    if picked.join("Captify.exe").is_file() || picked.join("config.json").is_file() {
+        return picked.to_path_buf();
+    }
+    let name_low = picked
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if name_low.contains("captify") {
+        return picked.to_path_buf();
+    }
+    let is_empty = fs::read_dir(picked)
+        .map(|mut rd| rd.next().is_none())
+        .unwrap_or(true);
+    if is_empty {
+        picked.to_path_buf()
+    } else {
+        picked.join("Captify")
+    }
+}
+
+fn spawn_install_folder_picker(hwnd: HWND, cur_dir: PathBuf) {
+    if PICK_DIR_OPEN.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let picked = unsafe {
+            let hr_init = CoInitializeEx(null_mut(), 2);
+            let mut result_path: Option<PathBuf> = None;
+            let mut dlg: *mut c_void = null_mut();
+            if CoCreateInstance(
+                &CLSID_FILE_OPEN_DIALOG,
+                null_mut(),
+                1,
+                &IID_IFILE_OPEN_DIALOG,
+                &mut dlg,
+            ) >= 0
+                && !dlg.is_null()
+            {
+                let vt = *(dlg as *const *const usize);
+                let show_fn: extern "system" fn(*mut c_void, HWND) -> i32 = std::mem::transmute(*vt.add(3));
+                let set_opts: extern "system" fn(*mut c_void, u32) -> i32 = std::mem::transmute(*vt.add(9));
+                let get_opts: extern "system" fn(*mut c_void, *mut u32) -> i32 = std::mem::transmute(*vt.add(10));
+                let set_folder: extern "system" fn(*mut c_void, *mut c_void) -> i32 = std::mem::transmute(*vt.add(12));
+                let set_title: extern "system" fn(*mut c_void, *const u16) -> i32 = std::mem::transmute(*vt.add(17));
+                let get_result: extern "system" fn(*mut c_void, *mut *mut c_void) -> i32 = std::mem::transmute(*vt.add(20));
+
+                let mut opts: u32 = 0;
+                get_opts(dlg, &mut opts);
+                set_opts(dlg, opts | 0x20 | 0x40 | 0x800);
+
+                let title_w = to_wide("Choose install folder");
+                set_title(dlg, title_w.as_ptr());
+
+                let init_dir = if cur_dir.is_dir() {
+                    Some(cur_dir.as_path())
+                } else {
+                    cur_dir.parent().filter(|p| p.is_dir())
+                };
+                if let Some(d) = init_dir {
+                    let p_w = to_wide(&d.to_string_lossy());
+                    let mut folder_item: *mut c_void = null_mut();
+                    if SHCreateItemFromParsingName(p_w.as_ptr(), null_mut(), &IID_ISHELL_ITEM, &mut folder_item) >= 0
+                        && !folder_item.is_null()
+                    {
+                        set_folder(dlg, folder_item);
+                        com_release(folder_item);
+                    }
+                }
+
+                if show_fn(dlg, hwnd) >= 0 {
+                    let mut item: *mut c_void = null_mut();
+                    if get_result(dlg, &mut item) >= 0 && !item.is_null() {
+                        let ivt = *(item as *const *const usize);
+                        let get_name: extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32 =
+                            std::mem::transmute(*ivt.add(5));
+                        let mut psz: *mut u16 = null_mut();
+                        if get_name(item, 0x80058000, &mut psz) >= 0 && !psz.is_null() {
+                            let mut len = 0usize;
+                            while *psz.add(len) != 0 {
+                                len += 1;
+                            }
+                            let s = String::from_utf16_lossy(std::slice::from_raw_parts(psz, len));
+                            if !s.trim().is_empty() {
+                                result_path = Some(PathBuf::from(s.trim()));
+                            }
+                            CoTaskMemFree(psz as *mut c_void);
+                        }
+                        com_release(item);
+                    }
+                }
+                com_release(dlg);
+            }
+            if hr_init >= 0 {
+                CoUninitialize();
+            }
+            result_path
+        };
+        PICK_DIR_OPEN.store(false, Ordering::SeqCst);
+        if let Some(raw_dir) = picked {
+            let chosen = normalize_picked_install_dir(&raw_dir);
+            if let Some(m) = STATE.get() {
+                if let Ok(mut st) = m.lock() {
+                    st.base_dir = chosen;
+                    st.status_ok = 0;
+                    st.status_msg = "Folder updated.".into();
+                    refresh_status(&mut st);
+                }
+            }
+            unsafe { PostMessageW(hwnd, WM_APP_REFRESH, 0, 0); }
+        }
+    });
 }
 
 fn clean_stale_exes(base_dir: &Path) {
@@ -1008,11 +1164,11 @@ fn install_to_shortcut_inner(base_dir: &Path) -> Result<(String, Option<String>,
     let relaunch_installed = fetched_tag.is_some() || from_outside;
     if updated > 0 {
         if let Some(tag) = fetched_tag {
-            Ok((format!("Installed latest ({}). Restarting...", tag), Some(tag), relaunch_installed))
+            Ok((format!("Installed {}.", tag), Some(tag), relaunch_installed))
         } else if from_outside {
-            Ok(("Installed. Opening Captify...".into(), None, true))
+            Ok(("Installed. Opening...".into(), None, true))
         } else {
-            Ok(("Installed. Open CapCut normally.".into(), None, false))
+            Ok(("Installed.".into(), None, false))
         }
     } else {
         Err("Failed to update CapCut shortcuts".into())
@@ -1023,7 +1179,58 @@ fn install_to_shortcut(base_dir: &Path) -> Result<String, String> {
     install_to_shortcut_inner(base_dir).map(|(msg, _, _)| msg)
 }
 
-fn uninstall_from_shortcut(base_dir: &Path) -> Result<String, String> {
+fn remove_install_dir(dir: &Path, self_inside: bool) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    if dir.join("source").join("Cargo.toml").is_file() {
+        for sub in ["runtime", "backups"] {
+            let p = dir.join(sub);
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(&p);
+            }
+        }
+        let cfg = dir.join("config.json");
+        if cfg.is_file() {
+            let _ = fs::remove_file(&cfg);
+        }
+        return false;
+    }
+    for sub in ["runtime", "overrides", "themes", "plugins", "backups", "caption_templates"] {
+        let p = dir.join(sub);
+        if p.is_dir() {
+            let _ = fs::remove_dir_all(&p);
+        }
+    }
+    for nm in ["config.json", "Captify.old.exe", "Captify.new.exe"] {
+        let p = dir.join(nm);
+        if p.is_file() {
+            let _ = fs::remove_file(&p);
+        }
+    }
+    if self_inside {
+        let exe = dir.join("Captify.exe");
+        let cmdline = format!(
+            "ping 127.0.0.1 -n 3 >nul & del /f /q \"{}\" & rd \"{}\"",
+            exe.display(),
+            dir.display()
+        );
+        let _ = Command::new("cmd.exe")
+            .args(["/C", &cmdline])
+            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .spawn();
+        true
+    } else {
+        let exe = dir.join("Captify.exe");
+        if exe.is_file() {
+            let _ = fs::remove_file(&exe);
+        }
+        let _ = fs::remove_dir(dir);
+        false
+    }
+}
+
+fn uninstall_from_shortcut_inner(base_dir: &Path) -> Result<(String, bool), String> {
     remove_captify_shortcuts();
     let orig = env::var_os("LOCALAPPDATA")
         .map(|la| PathBuf::from(la).join(r"CapCut\Apps\CapCut.exe"));
@@ -1048,12 +1255,49 @@ fn uninstall_from_shortcut(base_dir: &Path) -> Result<String, String> {
             }
         }
     }
-    Ok("Uninstalled. Restored CapCut shortcuts.".into())
+    if is_capcut_running() && is_captify_live_fresh(base_dir) {
+        let _ = Command::new("taskkill")
+            .args(["/F", "/IM", "CapCut.exe"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        for _ in 0..15 {
+            if !is_capcut_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
+    let mut close_self = false;
+    if let Some(la) = env::var_os("LOCALAPPDATA") {
+        let la_cap = PathBuf::from(la).join("Captify");
+        let same = fs::canonicalize(&la_cap)
+            .ok()
+            .zip(fs::canonicalize(base_dir).ok())
+            .map(|(a, b)| a == b)
+            .unwrap_or(false);
+        if !same && la_cap.is_dir() {
+            if remove_install_dir(&la_cap, is_running_from_dir(&la_cap)) {
+                close_self = true;
+            }
+        }
+    }
+    if remove_install_dir(base_dir, is_running_from_dir(base_dir)) {
+        close_self = true;
+    }
+    let msg = if close_self {
+        "Uninstalled. Closing...".into()
+    } else {
+        "Uninstalled.".into()
+    };
+    Ok((msg, close_self))
+}
+
+fn uninstall_from_shortcut(base_dir: &Path) -> Result<String, String> {
+    uninstall_from_shortcut_inner(base_dir).map(|(msg, _)| msg)
 }
 
 fn run_update(base_dir: &Path) -> Result<String, String> {
     let remote = fetch_and_apply_latest_exe(base_dir);
-    let mut synced = 0usize;
     let mut remote_tag = None;
     let mut offline_note = false;
     match remote {
@@ -1061,33 +1305,23 @@ fn run_update(base_dir: &Path) -> Result<String, String> {
             remote_tag = Some(tag);
         }
         Ok(None) => {
-            synced = extract_embedded_bundle(base_dir, false)?;
+            let _ = extract_embedded_bundle(base_dir, false)?;
         }
         Err(_) => {
             offline_note = true;
-            synced = extract_embedded_bundle(base_dir, false)?;
+            let _ = extract_embedded_bundle(base_dir, false)?;
         }
     }
     let ver = detect_latest_capcut();
-    let changed = if let Some(ref v) = ver {
-        sync_plugin_qt_version(base_dir, v.qt_major, v.qt_minor)?
-    } else {
-        false
-    };
+    if let Some(ref v) = ver {
+        let _ = sync_plugin_qt_version(base_dir, v.qt_major, v.qt_minor)?;
+    }
     if let Some(tag) = remote_tag {
-        Ok(format!("Updated to {} from GitHub.", tag))
+        Ok(format!("Updated to {}.", tag))
     } else if offline_note {
-        match ver {
-            Some(v) => Ok(format!("Offline — synced for CapCut {}.", v.ver_str)),
-            None => Ok("Offline — kept local files.".into()),
-        }
-    } else if changed || synced > 0 {
-        match ver {
-            Some(v) => Ok(format!("Up to date (v{}), synced for {}.", updater::CAPTIFY_VERSION, v.ver_str)),
-            None => Ok(format!("Up to date (v{}).", updater::CAPTIFY_VERSION)),
-        }
+        Ok("Offline.".into())
     } else {
-        Ok(format!("Up to date (v{}).", updater::CAPTIFY_VERSION))
+        Ok("Up to date.".into())
     }
 }
 
@@ -1102,9 +1336,9 @@ fn run_repair(base_dir: &Path) -> Result<String, String> {
         let _ = install_to_shortcut(base_dir);
     }
     if fixed > 0 {
-        Ok(format!("Repaired {} file(s).", fixed))
+        Ok("Repaired.".into())
     } else {
-        Ok("All files verified healthy.".into())
+        Ok("Everything looks good.".into())
     }
 }
 
@@ -1274,7 +1508,7 @@ fn launch_capcut(base_dir: &Path) -> Result<String, String> {
             .env("QT_GENERIC_PLUGIN_PATH", &qt_gen)
             .env("QT_QPA_GENERIC_PLUGINS", "captify")
             .spawn();
-        return Ok("CapCut is already running with Captify.".into());
+        return Ok("CapCut is already open.".into());
     }
     if running && !fresh {
         let _ = Command::new("taskkill")
@@ -1293,7 +1527,7 @@ fn launch_capcut(base_dir: &Path) -> Result<String, String> {
         .spawn()
         .map_err(|e| format!("Failed to launch CapCut: {}", e))?;
 
-    Ok(format!("Launched CapCut {} ({}).", ver.ver_str, ver.qt_str))
+    Ok("Launched CapCut.".into())
 }
 
 fn refresh_status(st: &mut AppState) {
@@ -1640,7 +1874,7 @@ unsafe fn paint(hwnd: HWND) {
             draw_txt(
                 rt,
                 st.gfx.fmt_val,
-                &format!("{}  ({})", v.ver_str, v.qt_str),
+                &v.ver_str,
                 D2D1RectF { left: vx, top: 58.0, right: vr, bottom: 86.0 },
                 txt_pri,
             );
@@ -1650,7 +1884,7 @@ unsafe fn paint(hwnd: HWND) {
         }
     }
 
-    draw_txt(rt, st.gfx.fmt_label, "Install to", D2D1RectF { left: lx, top: 96.0, right: lr, bottom: 124.0 }, txt_lbl);
+    draw_txt(rt, st.gfx.fmt_label, "Folder", D2D1RectF { left: lx, top: 96.0, right: lr, bottom: 124.0 }, txt_lbl);
     let r_path = D2D1RectF { left: vx, top: 96.0, right: 442.0, bottom: 124.0 };
     fill_rr(rt, r_path, 4.0, ctrl);
     draw_txt(rt, st.gfx.fmt_val, &base_str, D2D1RectF { left: vx + 10.0, top: 96.0, right: 432.0, bottom: 124.0 }, txt_pri);
@@ -1669,16 +1903,16 @@ unsafe fn paint(hwnd: HWND) {
     draw_txt(
         rt,
         st.gfx.fmt_val,
-        if installed { "Desktop & Start Menu (CapCut + Captify)" } else { "Not installed" },
+        if installed { "Installed" } else { "Not installed" },
         D2D1RectF { left: vx, top: 134.0, right: vr, bottom: 162.0 },
         if installed { txt_pri } else { txt_lbl },
     );
 
     draw_txt(rt, st.gfx.fmt_label, "Included", D2D1RectF { left: lx, top: 172.0, right: lr, bottom: 200.0 }, txt_lbl);
     let inc_txt = if theme_cnt > 0 {
-        format!("Core plugin, CompoundClipExporter, {} themes", theme_cnt)
+        format!("{} themes, plugins", theme_cnt)
     } else {
-        "Core plugin, CompoundClipExporter".into()
+        "Themes, plugins".into()
     };
     draw_txt(rt, st.gfx.fmt_val, &inc_txt, D2D1RectF { left: vx, top: 172.0, right: vr, bottom: 200.0 }, txt_mid);
 
@@ -1730,7 +1964,7 @@ unsafe fn paint(hwnd: HWND) {
 
     let st_col = if status_ok > 0 { ok_col } else if status_ok < 0 { err_col } else { txt_dim };
     let st_txt = if status_msg.is_empty() {
-        "Settings live in CapCut → Settings → Captify".to_string()
+        "Settings -> Captify inside CapCut".to_string()
     } else {
         status_msg
     };
@@ -1773,39 +2007,43 @@ fn start_update_worker(hwnd: HWND, bd: PathBuf, silent_if_current: bool) {
             Ok(Some(tag)) => {
                 append_runtime_log(&bd, &format!("auto-update downloaded {}", tag));
                 updated_tag = Some(tag.clone());
-                Some((1, format!("Updated to {}. Restarting...", tag)))
+                Some((1, format!("Updated to {}.", tag)))
             }
             Ok(None) => {
-                let _ = extract_embedded_bundle(&bd, false);
-                if let Ok(cur_exe) = env::current_exe() {
-                    let target_exe = bd.join("Captify.exe");
-                    let same = fs::canonicalize(&cur_exe)
-                        .ok()
-                        .zip(fs::canonicalize(&target_exe).ok())
-                        .map(|(a, b)| a == b)
-                        .unwrap_or(false);
-                    if !same {
-                        let _ = fs::copy(&cur_exe, &target_exe);
-                    }
-                }
-                let changed = detect_latest_capcut()
-                    .and_then(|v| sync_plugin_qt_version(&bd, v.qt_major, v.qt_minor).ok())
-                    .unwrap_or(false);
-                if silent_if_current && !changed {
+                if silent_if_current && !is_shortcut_installed(&bd) {
                     None
                 } else {
-                    Some((1, format!("Up to date (v{}).", updater::CAPTIFY_VERSION)))
+                    let _ = extract_embedded_bundle(&bd, false);
+                    if let Ok(cur_exe) = env::current_exe() {
+                        let target_exe = bd.join("Captify.exe");
+                        let same = fs::canonicalize(&cur_exe)
+                            .ok()
+                            .zip(fs::canonicalize(&target_exe).ok())
+                            .map(|(a, b)| a == b)
+                            .unwrap_or(false);
+                        if !same {
+                            let _ = fs::copy(&cur_exe, &target_exe);
+                        }
+                    }
+                    let changed = detect_latest_capcut()
+                        .and_then(|v| sync_plugin_qt_version(&bd, v.qt_major, v.qt_minor).ok())
+                        .unwrap_or(false);
+                    if silent_if_current && !changed {
+                        None
+                    } else {
+                        Some((1, "Up to date.".into()))
+                    }
                 }
             }
             Err(e) => {
                 append_runtime_log(&bd, &format!("auto-update check failed: {}", e));
-                if !plugin_dll_path(&bd).is_file() {
+                if is_shortcut_installed(&bd) && !plugin_dll_path(&bd).is_file() {
                     let _ = extract_embedded_bundle(&bd, false);
                 }
                 if silent_if_current {
                     None
                 } else {
-                    Some((0, "Offline — kept local files.".into()))
+                    Some((0, "Offline.".into()))
                 }
             }
         };
@@ -1865,7 +2103,7 @@ fn handle_click(id: i32) {
         let (hwnd, bd) = {
             let mut st = app().lock().unwrap();
             st.status_ok = 0;
-            st.status_msg = "Checking GitHub for updates...".into();
+            st.status_msg = "Checking updates...".into();
             (st.hwnd, st.base_dir.clone())
         };
         unsafe { InvalidateRect(hwnd, null(), 0); }
@@ -1876,7 +2114,7 @@ fn handle_click(id: i32) {
         let (hwnd, bd) = {
             let mut st = app().lock().unwrap();
             st.status_ok = 0;
-            st.status_msg = "Checking latest release & installing...".into();
+            st.status_msg = "Installing...".into();
             (st.hwnd, st.base_dir.clone())
         };
         unsafe { InvalidateRect(hwnd, null(), 0); }
@@ -1916,6 +2154,49 @@ fn handle_click(id: i32) {
         });
         return;
     }
+    if id == 14 {
+        let (hwnd, bd) = {
+            let mut st = app().lock().unwrap();
+            st.status_ok = 0;
+            st.status_msg = "Uninstalling...".into();
+            (st.hwnd, st.base_dir.clone())
+        };
+        unsafe { InvalidateRect(hwnd, null(), 0); }
+        std::thread::spawn(move || {
+            let res = uninstall_from_shortcut_inner(&bd);
+            let mut close_self = false;
+            if let Some(m) = STATE.get() {
+                if let Ok(mut st) = m.lock() {
+                    match res {
+                        Ok((msg, do_close)) => {
+                            st.status_ok = 1;
+                            st.status_msg = msg;
+                            close_self = do_close;
+                        }
+                        Err(e) => {
+                            st.status_ok = -1;
+                            st.status_msg = e;
+                        }
+                    }
+                    refresh_status(&mut st);
+                }
+            }
+            unsafe { PostMessageW(hwnd, WM_APP_REFRESH, 0, 0); }
+            if close_self {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                unsafe { PostMessageW(hwnd, WM_APP_RELAUNCH, 0, 0); }
+            }
+        });
+        return;
+    }
+    if id == 22 {
+        let (hwnd, bd) = {
+            let st = app().lock().unwrap();
+            (st.hwnd, st.base_dir.clone())
+        };
+        spawn_install_folder_picker(hwnd, bd);
+        return;
+    }
     let hwnd = {
         let mut st = app().lock().unwrap();
         let bd = st.base_dir.clone();
@@ -1924,29 +2205,19 @@ fn handle_click(id: i32) {
                 Ok(m) => { st.status_ok = 1; st.status_msg = m; }
                 Err(e) => { st.status_ok = -1; st.status_msg = e; }
             },
-            14 => match uninstall_from_shortcut(&bd) {
-                Ok(m) => { st.status_ok = 1; st.status_msg = m; }
-                Err(e) => { st.status_ok = -1; st.status_msg = e; }
-            },
             20 => {
                 let d = bd.join("themes");
                 let _ = fs::create_dir_all(&d);
                 let _ = Command::new("explorer.exe").arg(&d).spawn();
                 st.status_ok = 0;
-                st.status_msg = "Opened themes folder".into();
+                st.status_msg = "Opened themes.".into();
             }
             21 => {
                 let d = bd.join("plugins");
                 let _ = fs::create_dir_all(&d);
                 let _ = Command::new("explorer.exe").arg(&d).spawn();
                 st.status_ok = 0;
-                st.status_msg = "Opened plugins folder".into();
-            }
-            22 => {
-                let _ = fs::create_dir_all(&bd);
-                let _ = Command::new("explorer.exe").arg(&bd).spawn();
-                st.status_ok = 0;
-                st.status_msg = "Opened Captify folder".into();
+                st.status_msg = "Opened plugins.".into();
             }
             _ => {}
         }
@@ -2168,7 +2439,7 @@ fn main() {
         return;
     }
 
-    if !plugin_dll_path(&base_dir).is_file() || no_auto_update {
+    if is_shortcut_installed(&base_dir) && (!plugin_dll_path(&base_dir).is_file() || no_auto_update) {
         let _ = extract_embedded_bundle(&base_dir, false);
     }
     if wait_restart {
@@ -2280,7 +2551,7 @@ fn main() {
                 .map(|t| format!("Updated to {}.", t))
                 .or_else(|| {
                     if installed_banner {
-                        Some("Installed. Open CapCut normally.".into())
+                        Some("Installed.".into())
                     } else {
                         None
                     }
@@ -2313,5 +2584,72 @@ fn main() {
         if mtx != 0 {
             CloseHandle(mtx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_and_folder_pick_helpers() {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = env::temp_dir().join(format!("captify_uninst_test_{}", ts));
+
+        let norm = root.join("norm_captify");
+        for sub in ["themes", "plugins", "overrides", "runtime", "backups", "caption_templates"] {
+            fs::create_dir_all(norm.join(sub)).unwrap();
+            fs::write(norm.join(sub).join("x.txt"), "1").unwrap();
+        }
+        fs::write(norm.join("config.json"), "{}").unwrap();
+        fs::write(norm.join("Captify.exe"), "bin").unwrap();
+        fs::write(norm.join("Captify.old.exe"), "old").unwrap();
+        assert!(!remove_install_dir(&norm, false));
+        assert!(!norm.exists());
+
+        let shared = root.join("shared_dir");
+        fs::create_dir_all(shared.join("themes")).unwrap();
+        fs::write(shared.join("themes").join("a.css"), "").unwrap();
+        fs::write(shared.join("config.json"), "{}").unwrap();
+        fs::write(shared.join("Captify.exe"), "bin").unwrap();
+        fs::write(shared.join("keep.txt"), "user").unwrap();
+        assert!(!remove_install_dir(&shared, false));
+        assert!(shared.join("keep.txt").is_file());
+        assert!(!shared.join("themes").exists());
+        assert!(!shared.join("config.json").exists());
+        assert!(!shared.join("Captify.exe").exists());
+
+        let dev = root.join("dev_repo");
+        fs::create_dir_all(dev.join("source")).unwrap();
+        fs::create_dir_all(dev.join("themes")).unwrap();
+        fs::create_dir_all(dev.join("runtime")).unwrap();
+        fs::write(dev.join("source").join("Cargo.toml"), "").unwrap();
+        fs::write(dev.join("themes").join("a.css"), "").unwrap();
+        fs::write(dev.join("runtime").join("x.txt"), "").unwrap();
+        fs::write(dev.join("config.json"), "{}").unwrap();
+        assert!(!remove_install_dir(&dev, false));
+        assert!(dev.join("source").join("Cargo.toml").is_file());
+        assert!(dev.join("themes").join("a.css").is_file());
+        assert!(!dev.join("runtime").exists());
+        assert!(!dev.join("config.json").exists());
+
+        let empty_dir = root.join("empty_pick");
+        fs::create_dir_all(&empty_dir).unwrap();
+        assert_eq!(normalize_picked_install_dir(&empty_dir), empty_dir);
+
+        let named_dir = root.join("MyCaptify");
+        fs::create_dir_all(&named_dir).unwrap();
+        fs::write(named_dir.join("other.txt"), "x").unwrap();
+        assert_eq!(normalize_picked_install_dir(&named_dir), named_dir);
+
+        let nonempty_dir = root.join("Apps");
+        fs::create_dir_all(&nonempty_dir).unwrap();
+        fs::write(nonempty_dir.join("other.txt"), "x").unwrap();
+        assert_eq!(normalize_picked_install_dir(&nonempty_dir), nonempty_dir.join("Captify"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

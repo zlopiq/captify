@@ -6,7 +6,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 pub const GITHUB_REPO: &str = "zlopiq/captify";
-pub const CAPTIFY_VERSION: &str = "1.2.1";
+pub const CAPTIFY_VERSION: &str = "1.2.2";
 
 type HInternet = *mut c_void;
 
@@ -157,7 +157,13 @@ fn parse_url(url: &str) -> Option<(bool, String, u16, String)> {
     Some((https, host.to_string(), port, path.to_string()))
 }
 
-pub fn http_get_bytes(url: &str, extra_headers: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+pub fn http_get_bytes_with_timeout(
+    url: &str,
+    extra_headers: &str,
+    max_bytes: usize,
+    connect_ms: i32,
+    recv_ms: i32,
+) -> Result<Vec<u8>, String> {
     let (https, host, port, path) = parse_url(url).ok_or("Invalid URL")?;
     unsafe {
         let agent = to_w(&format!("Captify/{}", CAPTIFY_VERSION));
@@ -165,7 +171,7 @@ pub fn http_get_bytes(url: &str, extra_headers: &str, max_bytes: usize) -> Resul
         if session.is_null() {
             return Err("Could not open HTTP session".into());
         }
-        WinHttpSetTimeouts(session, 5000, 5000, 10000, 30000);
+        WinHttpSetTimeouts(session, connect_ms, connect_ms, connect_ms * 2, recv_ms);
         let host_w = to_w(&host);
         let conn = WinHttpConnect(session, host_w.as_ptr(), port, 0);
         if conn.is_null() {
@@ -245,7 +251,13 @@ pub fn http_get_bytes(url: &str, extra_headers: &str, max_bytes: usize) -> Resul
 
 pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
-    let data = http_get_bytes(&url, "Accept: application/vnd.github+json\r\n", 2 * 1024 * 1024)?;
+    let data = http_get_bytes_with_timeout(
+        &url,
+        "Accept: application/vnd.github+json\r\n",
+        2 * 1024 * 1024,
+        3000,
+        4000,
+    )?;
     let val: Value = serde_json::from_slice(&data).map_err(|_| "Invalid release JSON")?;
     let tag = val
         .get("tag_name")
@@ -270,7 +282,7 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
 
 #[allow(dead_code)]
 pub fn download_exe(url: &str, dest: &Path) -> Result<(), String> {
-    let data = http_get_bytes(url, "", 64 * 1024 * 1024)?;
+    let data = http_get_bytes_with_timeout(url, "", 64 * 1024 * 1024, 8000, 60000)?;
     if data.len() < 100_000 || &data[0..2] != b"MZ" {
         return Err("Downloaded file is not a valid Windows executable".into());
     }

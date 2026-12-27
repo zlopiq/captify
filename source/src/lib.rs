@@ -1,3 +1,4 @@
+mod cce;
 mod updater;
 
 use serde::{Deserialize, Serialize};
@@ -8,7 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -3029,8 +3030,8 @@ fn read_project_preview_info(preferred_title: &str) -> (String, u64) {
     (String::new(), 0)
 }
 
-fn find_newest_compound_project() -> Option<String> {
-    let mut best: Option<(u64, String)> = None;
+fn find_newest_compound_project() -> Option<(String, PathBuf)> {
+    let mut best: Option<(u64, String, PathBuf)> = None;
     for root in get_capcut_draft_dirs() {
         if let Ok(rd) = fs::read_dir(&root) {
             for ent in rd.flatten() {
@@ -3048,7 +3049,7 @@ fn find_newest_compound_project() -> Option<String> {
                                 if let Ok(md) = fp.metadata() {
                                     let mt = md.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
                                     if md.len() > 1000 && best.as_ref().map(|b| mt > b.0).unwrap_or(true) {
-                                        best = Some((mt, nm.clone()));
+                                        best = Some((mt, nm.clone(), p.clone()));
                                     }
                                 }
                             }
@@ -3058,7 +3059,7 @@ fn find_newest_compound_project() -> Option<String> {
             }
         }
     }
-    best.map(|(_, nm)| nm)
+    best.map(|(_, nm, p)| (nm, p))
 }
 
 fn snapshot_combination_mp4s(proj_dir: &Path) -> HashMap<PathBuf, (u64, u64)> {
@@ -3476,26 +3477,40 @@ fn handle_settings_action(st: &mut RuntimeState, action: &str) {
         let _ = fs::write(base.join("runtime").join("cce_trigger.txt"), "1");
         st.settings_status = "Triggered CompoundClipExporter inside Editor".into();
     } else if action == "decrypt_existing" {
-        if let Some(p_name) = find_newest_compound_project() {
-            let fps = st.cfg.decrypt_default_fps.clone();
+        if let Some((p_name, p_dir)) = find_newest_compound_project() {
+            let fps_num = st.cfg.decrypt_default_fps.parse::<u32>().unwrap_or(60);
             let res_s = st.cfg.decrypt_default_res.clone();
             let br_s = st.cfg.decrypt_default_bitrate.clone();
-            let out_d = st.cfg.decrypt_out_dir.clone();
+            let out_d = PathBuf::from(&st.cfg.decrypt_out_dir);
+            let fmt_s = st.cfg.decrypt_default_format.clone();
+            let codec_s = st.cfg.decrypt_default_codec.clone();
+            let cs_s = if st.cfg.decrypt_default_colorspace.is_empty() { "rec709".into() } else { st.cfg.decrypt_default_colorspace.clone() };
             let open_exp = st.cfg.decrypt_open_explorer;
             let slot = st.bg_result.clone();
-            let dec_exe = resolve_decrypt_exe(&base);
             st.settings_status = format!("Decrypting {}...", p_name);
             thread::spawn(move || {
-                let mut cmd = Command::new(&dec_exe);
-                cmd.args(["-p", &p_name, "--fps", &fps, "--res", &res_s, "--bitrate", &br_s, "--out", &out_d]);
-                if !open_exp {
-                    cmd.arg("--no-open");
-                }
-                cmd.creation_flags(0x08000000);
-                let msg = match cmd.output() {
-                    Ok(o) if o.status.success() => format!("Exported {} to {}", p_name, out_d),
-                    Ok(o) => format!("Export error: {}", String::from_utf8_lossy(&o.stderr).trim()),
-                    Err(e) => format!("Failed: {}", e),
+                let res = cce::run_export(cce::CceExportArgs {
+                    project_dir: p_dir,
+                    project_name: p_name.clone(),
+                    clip_path: None,
+                    out_dir: out_d.clone(),
+                    fps: fps_num,
+                    res: res_s,
+                    bitrate: br_s,
+                    custom_title: String::new(),
+                    format: fmt_s,
+                    codec: codec_s,
+                    colorspace: cs_s,
+                    export_video: true,
+                    export_audio: false,
+                    audio_format: String::new(),
+                    export_gif: false,
+                    gif_res: String::new(),
+                    open_explorer: open_exp,
+                });
+                let msg = match res {
+                    Ok(_) => format!("Exported {} to {}", p_name, out_d.display()),
+                    Err(e) => format!("Export error: {}", e),
                 };
                 if let Ok(mut g) = slot.lock() {
                     *g = Some((msg, None));
@@ -3667,14 +3682,28 @@ unsafe fn step_cce_machine(api: &QtApi, st: &mut RuntimeState) {
                     st.cce.worker_done = done_slot.clone();
 
                     let p_name = st.cce.project_name.clone();
-                    let fps = if st.cfg.decrypt_default_fps.is_empty() { "60".into() } else { st.cfg.decrypt_default_fps.clone() };
+                    let p_dir = st.cce.project_dir.clone();
+                    let clip_p = fp.clone();
+                    let fps_num = if st.cfg.decrypt_default_fps.is_empty() {
+                        60
+                    } else {
+                        st.cfg.decrypt_default_fps.parse::<u32>().unwrap_or(60)
+                    };
                     let res_s = if st.cfg.decrypt_default_res.is_empty() { "original".into() } else { st.cfg.decrypt_default_res.clone() };
                     let br_s = if st.cfg.decrypt_default_bitrate.is_empty() { "good".into() } else { st.cfg.decrypt_default_bitrate.clone() };
-                    let out_d = if st.cfg.decrypt_out_dir.is_empty() { default_downloads_dir() } else { st.cfg.decrypt_out_dir.clone() };
+                    let out_d = PathBuf::from(if st.cfg.decrypt_out_dir.is_empty() { default_downloads_dir() } else { st.cfg.decrypt_out_dir.clone() });
                     let open_exp = st.cfg.decrypt_open_explorer;
                     let custom_t = st.cce.custom_title.clone();
-                    let exp_fmt = st.cce.export_format.clone();
-                    let exp_codec = st.cce.export_codec.clone();
+                    let exp_fmt = if st.cce.export_format.trim().is_empty() {
+                        st.cfg.decrypt_default_format.clone()
+                    } else {
+                        st.cce.export_format.clone()
+                    };
+                    let exp_codec = if st.cce.export_codec.trim().is_empty() {
+                        st.cfg.decrypt_default_codec.clone()
+                    } else {
+                        st.cce.export_codec.clone()
+                    };
                     let exp_cs = if st.cce.export_colorspace.is_empty() {
                         if st.cfg.decrypt_default_colorspace.is_empty() { "rec709".into() } else { st.cfg.decrypt_default_colorspace.clone() }
                     } else {
@@ -3685,43 +3714,27 @@ unsafe fn step_cce_machine(api: &QtApi, st: &mut RuntimeState) {
                     let aud_fmt = st.cce.audio_format.clone();
                     let exp_gif = st.cce.export_gif;
                     let gif_res = st.cce.gif_res.clone();
-                    let dec_exe = resolve_decrypt_exe(&base);
 
                     thread::spawn(move || {
-                        let mut cmd = Command::new(&dec_exe);
-                        cmd.args(["-p", &p_name, "--fps", &fps, "--res", &res_s, "--bitrate", &br_s, "--out", &out_d]);
-                        if !custom_t.trim().is_empty() {
-                            cmd.args(["--name", custom_t.trim()]);
-                        }
-                        if !exp_fmt.trim().is_empty() {
-                            cmd.args(["--format", exp_fmt.trim()]);
-                        }
-                        if !exp_codec.trim().is_empty() {
-                            cmd.args(["--codec", exp_codec.trim()]);
-                        }
-                        if !exp_cs.trim().is_empty() {
-                            cmd.args(["--colorspace", exp_cs.trim()]);
-                        }
-                        if !exp_vid {
-                            cmd.arg("--no-video");
-                        }
-                        if exp_aud && !aud_fmt.trim().is_empty() {
-                            cmd.args(["--audio", aud_fmt.trim()]);
-                        }
-                        if exp_gif && !gif_res.trim().is_empty() {
-                            cmd.args(["--gif", gif_res.trim()]);
-                        }
-                        if !open_exp {
-                            cmd.arg("--no-open");
-                        }
-                        cmd.creation_flags(0x08000000)
-                            .stdout(Stdio::piped())
-                            .stderr(Stdio::piped());
-                        let out_res = match cmd.output() {
-                            Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).into_owned()),
-                            Ok(o) => Err(String::from_utf8_lossy(&o.stderr).into_owned()),
-                            Err(e) => Err(format!("{}", e)),
-                        };
+                        let out_res = cce::run_export(cce::CceExportArgs {
+                            project_dir: p_dir,
+                            project_name: p_name,
+                            clip_path: Some(clip_p),
+                            out_dir: out_d,
+                            fps: fps_num,
+                            res: res_s,
+                            bitrate: br_s,
+                            custom_title: custom_t,
+                            format: exp_fmt,
+                            codec: exp_codec,
+                            colorspace: exp_cs,
+                            export_video: exp_vid,
+                            export_audio: exp_aud,
+                            audio_format: aud_fmt,
+                            export_gif: exp_gif,
+                            gif_res,
+                            open_explorer: open_exp,
+                        });
                         if let Ok(mut g) = done_slot.lock() {
                             *g = Some(out_res);
                         }

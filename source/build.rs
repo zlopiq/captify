@@ -125,11 +125,6 @@ fn main() {
             1,
         ),
         (
-            r"runtime\decrypt_compound.exe".into(),
-            cap_root.join(r"runtime\decrypt_compound.exe"),
-            1,
-        ),
-        (
             r"overrides\GeneralBiz\global_setting_dialog\global_setting_dialog\GlobalSettingDialog.qml".into(),
             cap_root.join(r"overrides\GeneralBiz\global_setting_dialog\global_setting_dialog\GlobalSettingDialog.qml"),
             1,

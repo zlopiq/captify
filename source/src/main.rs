@@ -279,6 +279,7 @@ const WM_LBUTTONDOWN: UINT = 0x0201;
 const WM_LBUTTONUP: UINT = 0x0202;
 const WM_MOUSELEAVE: UINT = 0x02A3;
 const WM_APP_REFRESH: UINT = 0x8001;
+const WM_APP_RELAUNCH: UINT = 0x8002;
 const VK_ESCAPE: usize = 0x1B;
 
 const TME_LEAVE: DWORD = 0x00000002;
@@ -290,7 +291,7 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.1";
+const VERSION: &str = "1.2.2";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -1523,6 +1524,56 @@ unsafe fn paint(hwnd: HWND) {
     ValidateRect(hwnd, null());
 }
 
+fn start_update_worker(hwnd: HWND, bd: PathBuf, silent_if_current: bool) {
+    std::thread::spawn(move || {
+        let remote = fetch_and_apply_latest_exe(&bd);
+        let mut updated_tag = None;
+        let msg_opt: Option<(i32, String)> = match remote {
+            Ok(Some(tag)) => {
+                updated_tag = Some(tag.clone());
+                Some((1, format!("Updated to {}. Restarting...", tag)))
+            }
+            Ok(None) => {
+                let _ = extract_embedded_bundle(&bd, false);
+                let changed = detect_latest_capcut()
+                    .and_then(|v| sync_plugin_qt_version(&bd, v.qt_major, v.qt_minor).ok())
+                    .unwrap_or(false);
+                if silent_if_current && !changed {
+                    None
+                } else {
+                    Some((1, format!("Up to date (v{}).", updater::CAPTIFY_VERSION)))
+                }
+            }
+            Err(_) => {
+                let _ = extract_embedded_bundle(&bd, false);
+                if silent_if_current {
+                    None
+                } else {
+                    Some((0, "Offline — kept local files.".into()))
+                }
+            }
+        };
+        if let Some((ok, text)) = msg_opt {
+            if let Some(m) = STATE.get() {
+                if let Ok(mut st) = m.lock() {
+                    st.status_ok = ok;
+                    st.status_msg = text;
+                    refresh_status(&mut st);
+                }
+            }
+            unsafe { PostMessageW(hwnd, WM_APP_REFRESH, 0, 0); }
+        }
+        if let Some(tag) = updated_tag {
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            let new_exe = bd.join("Captify.exe");
+            let _ = Command::new(&new_exe)
+                .args(["--no-auto-update", "--wait-restart", "--updated", &tag])
+                .spawn();
+            unsafe { PostMessageW(hwnd, WM_APP_RELAUNCH, 0, 0); }
+        }
+    });
+}
+
 fn handle_click(id: i32) {
     if id == 1 {
         let hwnd = app().lock().unwrap().hwnd;
@@ -1554,24 +1605,27 @@ fn handle_click(id: i32) {
         unsafe { InvalidateRect(hwnd, null(), 0); }
         return;
     }
-    if id == 11 || id == 12 {
+    if id == 12 {
         let (hwnd, bd) = {
             let mut st = app().lock().unwrap();
             st.status_ok = 0;
-            st.status_msg = if id == 11 {
-                "Checking latest release & installing...".into()
-            } else {
-                "Checking GitHub for updates...".into()
-            };
+            st.status_msg = "Checking GitHub for updates...".into();
+            (st.hwnd, st.base_dir.clone())
+        };
+        unsafe { InvalidateRect(hwnd, null(), 0); }
+        start_update_worker(hwnd, bd, false);
+        return;
+    }
+    if id == 11 {
+        let (hwnd, bd) = {
+            let mut st = app().lock().unwrap();
+            st.status_ok = 0;
+            st.status_msg = "Checking latest release & installing...".into();
             (st.hwnd, st.base_dir.clone())
         };
         unsafe { InvalidateRect(hwnd, null(), 0); }
         std::thread::spawn(move || {
-            let res = if id == 11 {
-                install_to_shortcut(&bd)
-            } else {
-                run_update(&bd)
-            };
+            let res = install_to_shortcut(&bd);
             if let Some(m) = STATE.get() {
                 if let Ok(mut st) = m.lock() {
                     match res {
@@ -1727,6 +1781,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM
             InvalidateRect(hwnd, null(), 0);
             0
         }
+        WM_APP_RELAUNCH => {
+            DestroyWindow(hwnd);
+            0
+        }
         WM_LBUTTONUP => {
             let (was_drag, pid) = {
                 let mut st = app().lock().unwrap();
@@ -1785,8 +1843,27 @@ fn main() {
     }
     let base_dir = resolve_install_dir();
     clean_stale_exes(&base_dir);
-    let auto_update = args.iter().any(|a| a == "--update-gui");
+    let auto_update_gui = args.iter().any(|a| a == "--update-gui");
+    let no_auto_update = args.iter().any(|a| a == "--no-auto-update");
+    let wait_restart = args.iter().any(|a| a == "--wait-restart");
+    let updated_banner = args
+        .iter()
+        .position(|a| a == "--updated")
+        .and_then(|i| args.get(i + 1))
+        .cloned();
     if args.iter().any(|a| a == "--launch") {
+        if !no_auto_update {
+            if let Ok(Some(_tag)) = fetch_and_apply_latest_exe(&base_dir) {
+                let new_exe = base_dir.join("Captify.exe");
+                if Command::new(&new_exe)
+                    .args(["--launch", "--no-auto-update"])
+                    .spawn()
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+        }
         let _ = launch_capcut(&base_dir);
         return;
     }
@@ -1808,6 +1885,9 @@ fn main() {
     }
 
     let _ = extract_embedded_bundle(&base_dir, false);
+    if wait_restart {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
 
     unsafe {
         SetProcessDPIAware();
@@ -1867,7 +1947,7 @@ fn main() {
         let py = ((sh - wh) / 2).max(16);
 
         let mut st = AppState {
-            base_dir,
+            base_dir: base_dir.clone(),
             hwnd,
             dragging: false,
             drag_cur: POINT::default(),
@@ -1880,8 +1960,11 @@ fn main() {
             dll_synced: false,
             installed: false,
             theme_count: 0,
-            status_msg: String::new(),
-            status_ok: 0,
+            status_msg: updated_banner
+                .as_ref()
+                .map(|t| format!("Updated to {}.", t))
+                .unwrap_or_default(),
+            status_ok: if updated_banner.is_some() { 1 } else { 0 },
             gfx: D2DRes::default(),
         };
         refresh_status(&mut st);
@@ -1894,24 +1977,10 @@ fn main() {
         SetForegroundWindow(hwnd);
         InvalidateRect(hwnd, null(), 0);
 
-        if auto_update {
+        if auto_update_gui {
             handle_click(12);
-        } else {
-            std::thread::spawn(move || {
-                if let Ok(rel) = updater::fetch_latest_release() {
-                    if updater::is_newer_version(&rel.tag, updater::CAPTIFY_VERSION) {
-                        if let Some(m) = STATE.get() {
-                            if let Ok(mut st) = m.lock() {
-                                if st.status_msg.is_empty() {
-                                    st.status_ok = 1;
-                                    st.status_msg = format!("Update available: {} — click Update", rel.tag);
-                                }
-                            }
-                        }
-                        PostMessageW(hwnd, WM_APP_REFRESH, 0, 0);
-                    }
-                }
-            });
+        } else if !no_auto_update {
+            start_update_worker(hwnd, base_dir, true);
         }
 
         let mut msg: MSG = std::mem::zeroed();

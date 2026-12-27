@@ -1956,16 +1956,25 @@ Rectangle {
         }
     }
 
+    Timer {
+        id: saveTplOpenTimer
+        interval: 35
+        repeat: false
+        onTriggered: {
+            saveTplNameInput.text = ""
+            saveTplDlg.includeAnim = false
+            saveTplDlg.show()
+            saveTplDlg.raise()
+            saveTplDlg.requestActivate()
+            saveTplNameInput.forceActiveFocus()
+        }
+    }
+
     Connections {
         target: capTitleHook
         function onOpenSaveTplSeqChanged() {
             if (capTitleHook.openSaveTplSeq > 0) {
-                saveTplNameInput.text = ""
-                saveTplDlg.includeAnim = false
-                saveTplDlg.show()
-                saveTplDlg.raise()
-                saveTplDlg.requestActivate()
-                saveTplNameInput.forceActiveFocus()
+                saveTplOpenTimer.restart()
             }
         }
     }
@@ -1986,6 +1995,7 @@ Rectangle {
         function submitSave() {
             var nm = saveTplNameInput.text.trim()
             if (nm.length === 0) nm = "My Caption"
+            capTitleHook.tplStatus = "Saving \"" + nm + "\"..."
             capTitleHook.tplReqJson = JSON.stringify({ op: "save", name: nm, include_anim: saveTplDlg.includeAnim })
             capTitleHook.tplReqSeq = capTitleHook.tplReqSeq + 1
             saveTplDlg.close()

@@ -300,12 +300,10 @@ LVMenu {
             saveAct.triggered.connect(function() {
                 var h = null;
                 try { h = captifyFindHook() || hookAtBuild; } catch (e0) { h = hookAtBuild; }
-                root.close();
                 if (h) {
-                    Qt.callLater(function() {
-                        try { h.openSaveTplSeq = h.openSaveTplSeq + 1; } catch (e1) {}
-                    });
+                    try { h.openSaveTplSeq = h.openSaveTplSeq + 1; } catch (e1) {}
                 }
+                root.close();
             });
             container.addItem(saveAct);
             container.itemArray.push(saveAct);

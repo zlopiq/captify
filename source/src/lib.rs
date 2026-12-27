@@ -3450,6 +3450,7 @@ fn exec_js_bridge_ops(st: &mut RuntimeState, json_s: &str) {
 
 fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) {
     let Ok(val) = serde_json::from_str::<serde_json::Value>(req_s) else {
+        cce_log(&st.base_dir, &format!("Caption template bad req json: {}", req_s));
         return;
     };
     let op = val.get("op").and_then(|v| v.as_str()).unwrap_or("");
@@ -3467,15 +3468,16 @@ fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) 
                     Ok((_id, dname)) => {
                         st.tpl_list_json = caption_tpl::list_templates_json(&base);
                         st.tpl_status = format!("Saved \"{}\"", dname);
-                        cce_log(&base, &format!("Caption template saved: {} (from {})", dname, pn));
+                        cce_log(&base, &format!("Caption template saved: {} (from {}, anim={})", dname, pn, include_anim));
                     }
                     Err(e) => {
                         st.tpl_status = e.clone();
-                        cce_log(&base, &format!("Caption template save err: {}", e));
+                        cce_log(&base, &format!("Caption template save err ({}): {}", pn, e));
                     }
                 }
             } else {
                 st.tpl_status = "No active project found".into();
+                cce_log(&base, &format!("Caption template save err: no active project for title={}", proj_title));
             }
             st.tpl_rev = st.tpl_rev.wrapping_add(1);
         }
@@ -4205,6 +4207,8 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                 || wtype == 0x0B
                 || wtype == 0x0D
                 || wtype == 0x0F
+                || title == "Save Caption Template"
+                || cname.contains("CaptifyExportDialog")
                 || cname.contains("Splash")
                 || cname.contains("Update")
                 || cname.contains("Tooltip")

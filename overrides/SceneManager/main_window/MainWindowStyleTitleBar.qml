@@ -97,6 +97,12 @@ Rectangle {
         property int cceClicks: 0
         property int updateClicks: 0
         property string updateVer: ""
+        property string tplListJson: "[]"
+        property string tplStatus: ""
+        property int tplListRev: 0
+        property int tplReqSeq: 0
+        property string tplReqJson: ""
+        property int openSaveTplSeq: 0
         property string btnLabel: "Captify"
         property string cceLabel: "CCE Export"
         property bool cceBusy: false
@@ -1947,6 +1953,155 @@ Rectangle {
                     else capExpDlg.close()
                 }
             }
+        }
+    }
+
+    Connections {
+        target: capTitleHook
+        function onOpenSaveTplSeqChanged() {
+            if (capTitleHook.openSaveTplSeq > 0) {
+                saveTplNameInput.text = ""
+                saveTplDlg.show()
+                saveTplDlg.requestActivate()
+                saveTplNameInput.forceActiveFocus()
+            }
+        }
+    }
+
+    Window {
+        id: saveTplDlg
+        objectName: "CaptifyExportDialog"
+        title: "Save Caption Template"
+        width: 360
+        height: 162
+        flags: Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+        modality: Qt.ApplicationModal
+        color: capTitleHook.themeBg
+        x: root.Window.window ? (root.Window.window.x + Math.round((root.Window.window.width - width) / 2)) : 300
+        y: root.Window.window ? (root.Window.window.y + Math.round((root.Window.window.height - height) / 2)) : 260
+
+        function submitSave() {
+            var nm = saveTplNameInput.text.trim()
+            if (nm.length === 0) nm = "My Caption"
+            capTitleHook.tplReqJson = JSON.stringify({ op: "save", name: nm })
+            capTitleHook.tplReqSeq = capTitleHook.tplReqSeq + 1
+            saveTplDlg.close()
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 8
+            color: capTitleHook.themeSurface
+            border.width: 1
+            border.color: Qt.rgba(1, 1, 1, 0.12)
+
+            Text {
+                x: 18
+                y: 16
+                text: "Save caption template"
+                color: capTitleHook.themeText
+                font.pixelSize: 14
+                font.weight: Font.DemiBold
+            }
+
+            Text {
+                x: 18
+                y: 42
+                width: parent.width - 36
+                text: "Saves the style and caption animation to My templates."
+                color: Qt.rgba(capTitleHook.txtCol.r, capTitleHook.txtCol.g, capTitleHook.txtCol.b, 0.65)
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+
+            Rectangle {
+                x: 18
+                y: 70
+                width: parent.width - 36
+                height: 32
+                radius: 5
+                color: capTitleHook.themeCard
+                border.width: saveTplNameInput.activeFocus ? 1 : 0
+                border.color: capTitleHook.accCol
+
+                TextInput {
+                    id: saveTplNameInput
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: capTitleHook.themeText
+                    font.pixelSize: 12
+                    selectByMouse: true
+                    selectionColor: capTitleHook.accCol
+                    selectedTextColor: capTitleHook.accInk
+                    onAccepted: saveTplDlg.submitSave()
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    x: 10
+                    visible: saveTplNameInput.text.length === 0
+                    text: "Template name (e.g. Red Bounce)"
+                    color: Qt.rgba(capTitleHook.txtCol.r, capTitleHook.txtCol.g, capTitleHook.txtCol.b, 0.4)
+                    font.pixelSize: 12
+                }
+            }
+
+            Row {
+                anchors.right: parent.right
+                anchors.rightMargin: 18
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 16
+                spacing: 8
+
+                Rectangle {
+                    width: 72
+                    height: 28
+                    radius: 4
+                    color: maTplCancel.containsMouse ? Qt.lighter(capTitleHook.cardCol, 1.15) : capTitleHook.themeCard
+                    Text {
+                        anchors.centerIn: parent
+                        text: "Cancel"
+                        color: capTitleHook.themeText
+                        font.pixelSize: 12
+                    }
+                    MouseArea {
+                        id: maTplCancel
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: saveTplDlg.close()
+                    }
+                }
+
+                Rectangle {
+                    width: 72
+                    height: 28
+                    radius: 4
+                    color: maTplSave.pressed ? Qt.darker(capTitleHook.accCol, 1.1) : (maTplSave.containsMouse ? Qt.lighter(capTitleHook.accCol, 1.08) : capTitleHook.accCol)
+                    Text {
+                        anchors.centerIn: parent
+                        text: "Save"
+                        color: capTitleHook.accInk
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    MouseArea {
+                        id: maTplSave
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: saveTplDlg.submitSave()
+                    }
+                }
+            }
+        }
+
+        Shortcut {
+            enabled: saveTplDlg.visible
+            sequences: ["escape"]
+            onActivated: saveTplDlg.close()
         }
     }
 

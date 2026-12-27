@@ -1,3 +1,4 @@
+mod caption_tpl;
 mod cce;
 mod updater;
 
@@ -1356,6 +1357,8 @@ struct InjectedBar {
     cmd_seq: i32,
     last_bridge_seq: i32,
     last_ctx_sig: String,
+    last_tpl_req_seq: i32,
+    last_tpl_rev: u64,
 }
 
 #[derive(Clone, PartialEq)]
@@ -1442,6 +1445,9 @@ struct RuntimeState {
     update_available_ver: String,
     update_slot: Arc<Mutex<Option<String>>>,
     update_check_started: bool,
+    tpl_list_json: String,
+    tpl_status: String,
+    tpl_rev: u64,
     meta_color_props: HashMap<usize, Vec<(i32, bool)>>,
     orig_colors: HashMap<(usize, i32), String>,
     written_props: HashSet<(usize, i32)>,
@@ -2841,6 +2847,8 @@ unsafe fn try_inject_native_bar(
                 cmd_seq: 0,
                 last_bridge_seq: 0,
                 last_ctx_sig: String::new(),
+                last_tpl_req_seq: 0,
+                last_tpl_rev: 0,
             });
         }
         return None;
@@ -2868,6 +2876,8 @@ unsafe fn try_inject_native_bar(
                 cmd_seq: 0,
                 last_bridge_seq: 0,
                 last_ctx_sig: String::new(),
+                last_tpl_req_seq: 0,
+                last_tpl_rev: 0,
             });
         }
         return None;
@@ -2895,6 +2905,8 @@ unsafe fn try_inject_native_bar(
                 cmd_seq: 0,
                 last_bridge_seq: 0,
                 last_ctx_sig: String::new(),
+                last_tpl_req_seq: 0,
+                last_tpl_rev: 0,
             });
         }
         if base_dir.join(r"overrides\SceneManager\main_window\MainWindowStyleTitleBar.qml").is_file() {
@@ -2945,6 +2957,8 @@ unsafe fn try_inject_native_bar(
         cmd_seq: 0,
         last_bridge_seq: 0,
         last_ctx_sig: String::new(),
+        last_tpl_req_seq: 0,
+        last_tpl_rev: 0,
     })
 }
 
@@ -3411,6 +3425,95 @@ fn exec_js_bridge_ops(st: &mut RuntimeState, json_s: &str) {
             }
             _ => {}
         }
+    }
+}
+
+fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(req_s) else {
+        return;
+    };
+    let op = val.get("op").and_then(|v| v.as_str()).unwrap_or("");
+    let base = st.base_dir.clone();
+    match op {
+        "list" => {
+            st.tpl_list_json = caption_tpl::list_templates_json(&base);
+            st.tpl_rev = st.tpl_rev.wrapping_add(1);
+        }
+        "save" => {
+            let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if let Some((pn, pd)) = detect_active_project_dir(proj_title) {
+                match caption_tpl::save_template_from_project(&base, name, &pn, &pd) {
+                    Ok((_id, dname)) => {
+                        st.tpl_list_json = caption_tpl::list_templates_json(&base);
+                        st.tpl_status = format!("Saved \"{}\"", dname);
+                        cce_log(&base, &format!("Caption template saved: {} (from {})", dname, pn));
+                    }
+                    Err(e) => {
+                        st.tpl_status = e.clone();
+                        cce_log(&base, &format!("Caption template save err: {}", e));
+                    }
+                }
+            } else {
+                st.tpl_status = "No active project found".into();
+            }
+            st.tpl_rev = st.tpl_rev.wrapping_add(1);
+        }
+        "delete" => {
+            let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            if let Err(e) = caption_tpl::delete_template(&base, id) {
+                st.tpl_status = e;
+            } else {
+                st.tpl_list_json = caption_tpl::list_templates_json(&base);
+                st.tpl_status = "Deleted template".into();
+            }
+            st.tpl_rev = st.tpl_rev.wrapping_add(1);
+        }
+        "apply" => {
+            let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let restart = val.get("restart").and_then(|v| v.as_bool()).unwrap_or(false);
+            if let Some((pn, pd)) = detect_active_project_dir(proj_title) {
+                let dc_path = pd.join("draft_content.json");
+                let pending_path = pd.join("draft_content.json.captify_pending");
+                let dst_opt = if restart { Some(pending_path.as_path()) } else { None };
+                match caption_tpl::apply_template_to_file(&base, id, &pd, dst_opt) {
+                    Ok(cnt) => {
+                        if restart {
+                            let exe = base.join("Captify.exe");
+                            let ps = format!(
+                                "Start-Sleep -Milliseconds 350; Stop-Process -Name CapCut -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 700; Copy-Item -LiteralPath '{}' -Destination '{}' -Force; Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue; if (Test-Path '{}') {{ Start-Process -FilePath '{}' -ArgumentList '--launch' }}",
+                                pending_path.display().to_string().replace('\'', "''"),
+                                dc_path.display().to_string().replace('\'', "''"),
+                                pending_path.display().to_string().replace('\'', "''"),
+                                exe.display().to_string().replace('\'', "''"),
+                                exe.display().to_string().replace('\'', "''")
+                            );
+                            let _ = Command::new("powershell")
+                                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
+                                .creation_flags(0x08000000)
+                                .spawn();
+                            st.tpl_status = format!("Applying to {} caption(s), restarting CapCut...", cnt);
+                            cce_log(&base, &format!("Caption template {} apply+restart ({} captions in {})", id, cnt, pn));
+                        } else {
+                            st.tpl_status = format!("Applied to {} caption(s) (reopen project)", cnt);
+                            cce_log(&base, &format!("Caption template {} applied ({} captions in {})", id, cnt, pn));
+                        }
+                    }
+                    Err(e) => {
+                        st.tpl_status = e.clone();
+                        cce_log(&base, &format!("Caption template apply err: {}", e));
+                    }
+                }
+            } else {
+                st.tpl_status = "No active project found".into();
+            }
+            st.tpl_rev = st.tpl_rev.wrapping_add(1);
+        }
+        "open_folder" => {
+            let d = caption_tpl::templates_dir(&base);
+            let _ = fs::create_dir_all(&d);
+            let _ = Command::new("explorer.exe").arg(&d).spawn();
+        }
+        _ => {}
     }
 }
 
@@ -3990,6 +4093,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
     let mut pending_editor_export: Option<(usize, usize, String, String)> = None;
     let mut triggered_from_export = false;
     let mut pending_set_actions = Vec::new();
+    let mut pending_tpl_reqs: Vec<(String, String)> = Vec::new();
     let mut home_status = String::new();
 
     let cur_rev = st.theme_rev;
@@ -4226,6 +4330,20 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                             let json_s = get_prop_str(api, b_obj, b"cceExportJson\0");
                             if !json_s.is_empty() {
                                 pending_editor_export = Some((wkey, wid, title.clone(), json_s));
+                            }
+                        }
+                        if bar.last_tpl_rev != st.tpl_rev {
+                            set_prop_str(api, b_obj, b"tplListJson\0", &st.tpl_list_json);
+                            set_prop_str(api, b_obj, b"tplStatus\0", &st.tpl_status);
+                            set_prop_int(api, b_obj, b"tplListRev\0", st.tpl_rev as i32);
+                            bar.last_tpl_rev = st.tpl_rev;
+                        }
+                        let tseq = get_prop_int(api, b_obj, b"tplReqSeq\0");
+                        if tseq > bar.last_tpl_req_seq {
+                            bar.last_tpl_req_seq = tseq;
+                            let tjson = get_prop_str(api, b_obj, b"tplReqJson\0");
+                            if !tjson.is_empty() {
+                                pending_tpl_reqs.push((title.clone(), tjson));
                             }
                         }
                     } else if bar.last_theme_rev != cur_rev {
@@ -4516,6 +4634,9 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
     for act in pending_set_actions {
         handle_settings_action(&mut st, &act);
     }
+    for (proj_title, req_s) in pending_tpl_reqs {
+        handle_caption_tpl_req(&mut st, &proj_title, &req_s);
+    }
     if had_set_actions {
         let s_keys: Vec<usize> = st.injected_bars.iter().filter(|(_, b)| b.is_settings).map(|(k, _)| *k).collect();
         for sk in s_keys {
@@ -4677,6 +4798,7 @@ pub extern "C" fn qt_plugin_query_metadata() -> *const u8 {
 #[no_mangle]
 pub extern "C" fn qt_plugin_instance() -> *mut c_void {
     let base_dir = detect_base_dir();
+    let initial_tpls = caption_tpl::list_templates_json(&base_dir);
     let _ = RT.set(Mutex::new(RuntimeState {
         base_dir,
         api: None,
@@ -4699,6 +4821,9 @@ pub extern "C" fn qt_plugin_instance() -> *mut c_void {
         update_available_ver: String::new(),
         update_slot: Arc::new(Mutex::new(None)),
         update_check_started: false,
+        tpl_list_json: initial_tpls,
+        tpl_status: String::new(),
+        tpl_rev: 1,
         meta_color_props: HashMap::new(),
         orig_colors: HashMap::new(),
         written_props: HashSet::new(),

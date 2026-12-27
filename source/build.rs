@@ -139,6 +139,16 @@ fn main() {
             cap_root.join(r"overrides\Export\business\panel\bottom_panel\ExportHomeBottom.qml"),
             1,
         ),
+        (
+            r"overrides\FunctionPanel\text\Edit\TemplateThirdTabSubView.qml".into(),
+            cap_root.join(r"overrides\FunctionPanel\text\Edit\TemplateThirdTabSubView.qml"),
+            1,
+        ),
+        (
+            r"overrides\GeneralBizUI\controls\menu\LVPopupMenu.qml".into(),
+            cap_root.join(r"overrides\GeneralBizUI\controls\menu\LVPopupMenu.qml"),
+            1,
+        ),
     ];
 
     collect_dir_ext(&cap_root.join("themes"), "themes", "css", &mut items);

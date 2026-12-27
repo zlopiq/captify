@@ -1,6 +1,6 @@
 1 VERSIONINFO
-FILEVERSION 1,2,11,0
-PRODUCTVERSION 1,2,11,0
+FILEVERSION 1,2,12,0
+PRODUCTVERSION 1,2,12,0
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0x0L
 FILEOS 0x40004L
@@ -13,12 +13,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "Captify\0"
       VALUE "FileDescription", "Captify Qt6 plugin for CapCut\0"
-      VALUE "FileVersion", "1.2.11.0\0"
+      VALUE "FileVersion", "1.2.12.0\0"
       VALUE "InternalName", "captify\0"
       VALUE "LegalCopyright", "MIT License\0"
       VALUE "OriginalFilename", "captify.dll\0"
       VALUE "ProductName", "Captify\0"
-      VALUE "ProductVersion", "1.2.11\0"
+      VALUE "ProductVersion", "1.2.12\0"
     END
   END
   BLOCK "VarFileInfo"

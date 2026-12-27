@@ -919,6 +919,18 @@ pub fn apply_template_to_file_with_presets(
         None
     };
 
+    let subtitle_ids: std::collections::HashSet<String> = draft
+        .pointer("/materials/texts")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|t| t.get("type").and_then(|x| x.as_str()) == Some("subtitle"))
+                .filter_map(|t| t.get("id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let filter_subtitles = !subtitle_ids.is_empty();
+
     let mut targets: Vec<(String, String, Vec<String>, i64)> = Vec::new();
     if let Some(tracks) = draft.get("tracks").and_then(|v| v.as_array()) {
         for tr in tracks {
@@ -931,6 +943,9 @@ pub fn apply_template_to_file_with_presets(
                         continue;
                     };
                     let mid = resolve_text_id(&draft, seg_mid);
+                    if filter_subtitles && !subtitle_ids.contains(&mid) {
+                        continue;
+                    }
                     let sid = seg.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     let refs = seg
                         .get("extra_material_refs")
@@ -1043,6 +1058,7 @@ pub fn apply_template_to_file_with_presets(
         }
     }
 
+    let target_sids: std::collections::HashSet<String> = targets.iter().map(|t| t.0.clone()).collect();
     if !new_refs.is_empty() || tpl_scale.is_some() || tpl_transform.is_some() {
         if let Some(tracks) = draft.get_mut("tracks").and_then(|v| v.as_array_mut()) {
             for tr in tracks {
@@ -1052,6 +1068,9 @@ pub fn apply_template_to_file_with_presets(
                 if let Some(segs) = tr.get_mut("segments").and_then(|v| v.as_array_mut()) {
                     for seg in segs {
                         let sid = seg.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        if !target_sids.contains(&sid) {
+                            continue;
+                        }
                         if tpl_scale.is_some() || tpl_transform.is_some() {
                             if let Some(seg_obj) = seg.as_object_mut() {
                                 if !seg_obj.get("clip").map(|c| c.is_object()).unwrap_or(false) {
@@ -1082,6 +1101,8 @@ pub fn apply_template_to_file_with_presets(
         }
     }
 
+    upgrade_local_subtitles_in_draft(&mut draft);
+
     let out_str = serde_json::to_string(&draft).map_err(|e| format!("Serialize error: {}", e))?;
     let out_bytes = out_str.as_bytes();
     if let Some(dst) = out_path_override {
@@ -1091,6 +1112,280 @@ pub fn apply_template_to_file_with_presets(
         sync_timeline_copies(project_dir, out_bytes);
     }
     Ok(applied)
+}
+
+fn build_word_timings(text: &str, dur_ms: i64) -> (Vec<i64>, Vec<i64>, Vec<String>) {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.is_empty() {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let total_ms = dur_ms.max(100);
+    let weights: Vec<usize> = words.iter().map(|w| w.chars().count().max(1)).collect();
+    let total_w: usize = weights.iter().sum::<usize>().max(1);
+
+    let mut starts: Vec<i64> = Vec::with_capacity(words.len() * 2);
+    let mut ends: Vec<i64> = Vec::with_capacity(words.len() * 2);
+    let mut tokens: Vec<String> = Vec::with_capacity(words.len() * 2);
+
+    let mut cursor = 0i64;
+    let mut w_acc = 0usize;
+    for (idx, word) in words.iter().enumerate() {
+        if idx > 0 {
+            starts.push(cursor);
+            ends.push(cursor);
+            tokens.push(" ".to_string());
+        }
+        w_acc += weights[idx];
+        let next_end = if idx + 1 == words.len() {
+            total_ms
+        } else {
+            let prop = (total_ms * w_acc as i64) / total_w as i64;
+            prop.max(cursor).min(total_ms)
+        };
+        starts.push(cursor);
+        ends.push(next_end);
+        tokens.push((*word).to_string());
+        cursor = next_end;
+    }
+
+    (starts, ends, tokens)
+}
+
+fn upgrade_local_subtitles_in_draft(draft: &mut Value) -> usize {
+    let mut seg_times: std::collections::HashMap<String, (i64, i64)> = std::collections::HashMap::new();
+    if let Some(tracks) = draft.get("tracks").and_then(|v| v.as_array()) {
+        for tr in tracks {
+            if tr.get("type").and_then(|v| v.as_str()) != Some("text") {
+                continue;
+            }
+            if let Some(segs) = tr.get("segments").and_then(|v| v.as_array()) {
+                for seg in segs {
+                    let Some(seg_mid) = seg.get("material_id").and_then(|v| v.as_str()) else {
+                        continue;
+                    };
+                    let mid = resolve_text_id(draft, seg_mid);
+                    let start_ms = seg
+                        .pointer("/target_timerange/start")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0)
+                        / 1000;
+                    let dur_ms = seg
+                        .pointer("/target_timerange/duration")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(1_500_000)
+                        / 1000;
+                    seg_times.insert(mid, (start_ms, dur_ms.max(100)));
+                }
+            }
+        }
+    }
+
+    let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let task_id = format!("captify_srt_{:x}_8_0", ts.as_secs());
+    let fallback_group = format!("en-US_{}", ts.as_millis());
+    let mut utterances: Vec<Value> = Vec::new();
+    let mut upgraded = 0usize;
+
+    if let Some(texts) = draft.pointer_mut("/materials/texts").and_then(|v| v.as_array_mut()) {
+        for t_obj in texts.iter_mut() {
+            let Some(map) = t_obj.as_object_mut() else {
+                continue;
+            };
+            if map.get("type").and_then(|v| v.as_str()) != Some("subtitle") {
+                continue;
+            }
+            let add_type = map.get("add_type").and_then(|v| v.as_i64()).unwrap_or(0);
+            let words_empty = map
+                .get("words")
+                .and_then(|w| w.get("text"))
+                .and_then(|a| a.as_array())
+                .map(|a| a.is_empty())
+                .unwrap_or(true);
+            let rec_task_empty = map
+                .get("recognize_task_id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.is_empty())
+                .unwrap_or(true);
+            let group_id = map.get("group_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let is_import_group = group_id.starts_with("import_");
+            if add_type == 1 && !words_empty && !rec_task_empty && !is_import_group {
+                continue;
+            }
+
+            let tid = map.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let (seg_start_ms, seg_dur_ms) = seg_times.get(&tid).copied().unwrap_or((0, 1500));
+            let c_raw = map.get("content").and_then(|v| v.as_str()).unwrap_or("{}");
+            let c_val: Value = serde_json::from_str(c_raw).unwrap_or_else(|_| json!({}));
+            let plain_text = c_val
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+
+            let (starts, ends, tokens) = if words_empty && !plain_text.trim().is_empty() {
+                let built = build_word_timings(&plain_text, seg_dur_ms);
+                map.insert(
+                    "words".into(),
+                    json!({
+                        "start_time": built.0,
+                        "end_time": built.1,
+                        "text": built.2
+                    }),
+                );
+                map.insert(
+                    "current_words".into(),
+                    json!({
+                        "start_time": [],
+                        "end_time": [],
+                        "text": []
+                    }),
+                );
+                map.insert("is_words_linear".into(), Value::Bool(false));
+                built
+            } else {
+                let s = map
+                    .get("words")
+                    .and_then(|w| w.get("start_time"))
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                    .unwrap_or_default();
+                let e = map
+                    .get("words")
+                    .and_then(|w| w.get("end_time"))
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+                    .unwrap_or_default();
+                let tk = map
+                    .get("words")
+                    .and_then(|w| w.get("text"))
+                    .and_then(|a| a.as_array())
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(|z| z.to_string())).collect())
+                    .unwrap_or_default();
+                (s, e, tk)
+            };
+
+            map.insert("add_type".into(), json!(1));
+            let lang_empty = map
+                .get("language")
+                .and_then(|v| v.as_str())
+                .map(|s| s.is_empty())
+                .unwrap_or(true);
+            if lang_empty {
+                map.insert("language".into(), json!("en-US"));
+            }
+            if rec_task_empty {
+                map.insert("recognize_task_id".into(), json!(task_id.clone()));
+            }
+            let rec_txt_empty = map
+                .get("recognize_text")
+                .and_then(|v| v.as_str())
+                .map(|s| s.is_empty())
+                .unwrap_or(true);
+            if rec_txt_empty {
+                map.insert("recognize_text".into(), json!(plain_text.clone()));
+            }
+            if group_id.is_empty() {
+                map.insert("group_id".into(), json!(fallback_group.clone()));
+            } else if let Some(rest) = group_id.strip_prefix("import_") {
+                map.insert("group_id".into(), json!(format!("en-US_{}", rest)));
+            }
+
+            if !plain_text.trim().is_empty() {
+                let mut u_words: Vec<Value> = Vec::with_capacity(tokens.len());
+                for i in 0..tokens.len() {
+                    let ws = starts.get(i).copied().unwrap_or(0) + seg_start_ms;
+                    let we = ends.get(i).copied().unwrap_or(0) + seg_start_ms;
+                    u_words.push(json!({
+                        "start_time": ws,
+                        "end_time": we,
+                        "text": tokens[i]
+                    }));
+                }
+                utterances.push(json!({
+                    "start_time": seg_start_ms,
+                    "end_time": seg_start_ms + seg_dur_ms,
+                    "text": plain_text,
+                    "words": u_words
+                }));
+            }
+            upgraded += 1;
+        }
+    }
+
+    if upgraded > 0 && !utterances.is_empty() {
+        utterances.sort_by_key(|u| u.get("start_time").and_then(|v| v.as_i64()).unwrap_or(0));
+        let content_str = serde_json::to_string(&json!({
+            "attribute": {
+                "extra": {
+                    "language": "en-US"
+                }
+            },
+            "utterances": utterances
+        }))
+        .unwrap_or_else(|_| "{}".into());
+
+        if let Some(root_obj) = draft.as_object_mut() {
+            if !root_obj.get("config").map(|c| c.is_object()).unwrap_or(false) {
+                root_obj.insert("config".into(), json!({}));
+            }
+            if let Some(cfg_obj) = root_obj.get_mut("config").and_then(|c| c.as_object_mut()) {
+                if !cfg_obj
+                    .get("subtitle_taskinfo")
+                    .map(|a| a.is_array())
+                    .unwrap_or(false)
+                {
+                    cfg_obj.insert("subtitle_taskinfo".into(), json!([]));
+                }
+                if let Some(arr) = cfg_obj
+                    .get_mut("subtitle_taskinfo")
+                    .and_then(|a| a.as_array_mut())
+                {
+                    arr.push(json!({
+                        "id": task_id,
+                        "type": 10,
+                        "language": "en-US",
+                        "content": content_str,
+                        "remove_invalid_task_id": "",
+                        "ai_accurate_recognize_enable": false,
+                        "supplies_commit_id": "",
+                        "is_local_asr": false
+                    }));
+                }
+            }
+        }
+    }
+
+    upgraded
+}
+
+pub fn unlock_local_captions_in_file(
+    project_dir: &Path,
+    out_path_override: Option<&Path>,
+) -> Result<usize, String> {
+    let dc_path = freshest_draft_path(project_dir);
+    let root_dc_path = project_dir.join("draft_content.json");
+    let raw = fs::read_to_string(&dc_path)
+        .map_err(|e| format!("Could not read draft_content.json: {}", e))?;
+    let mut draft: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid draft JSON: {}", e))?;
+
+    let bak_path = project_dir.join("draft_content.json.captify_bak");
+    let _ = fs::copy(&dc_path, &bak_path);
+
+    let upgraded = upgrade_local_subtitles_in_draft(&mut draft);
+    if upgraded == 0 {
+        return Err("No local captions to unlock (already unlocked or no captions)".into());
+    }
+
+    let out_str = serde_json::to_string(&draft).map_err(|e| format!("Serialize error: {}", e))?;
+    let out_bytes = out_str.as_bytes();
+    if let Some(dst) = out_path_override {
+        fs::write(dst, out_bytes).map_err(|e| format!("Write failed: {}", e))?;
+    } else {
+        fs::write(&root_dc_path, out_bytes).map_err(|e| format!("Write failed: {}", e))?;
+        sync_timeline_copies(project_dir, out_bytes);
+    }
+    Ok(upgraded)
 }
 
 pub fn apply_template_to_file(
@@ -1275,6 +1570,211 @@ mod tests {
         }
 
         assert!(delete_template(&base_dir, &format!("ccpreset:{}", stem)).is_err());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn unlocks_local_srt_captions() {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = env::temp_dir().join(format!("captify_srt_unlock_{}", ts));
+        let base_dir = tmp.join("base");
+        let presets_dir = tmp.join("presets");
+        let proj_dir = tmp.join("proj");
+        let tl_dir = proj_dir.join("Timelines").join("TL1");
+        fs::create_dir_all(&base_dir).unwrap();
+        fs::create_dir_all(&presets_dir).unwrap();
+        fs::create_dir_all(&tl_dir).unwrap();
+
+        let preset_json = json!({
+            "content": "example",
+            "name": "Text presets1",
+            "resources": [{
+                "file_path": "C:/WINDOWS/Fonts/trebucbi.ttf",
+                "panel": "fonts",
+                "resource_id": ""
+            }],
+            "style": {
+                "alignment": 1,
+                "border_color": "#000000",
+                "border_item_checked": true,
+                "border_width": 0.06,
+                "color": "#e10000",
+                "font_name": "Trebuchet MS Bold Italic",
+                "font_size": 9.5,
+                "position_size_checked": true,
+                "scale_x": 1.0,
+                "scale_y": 1.0,
+                "transform_x": 0.0,
+                "transform_y": -0.73
+            },
+            "type": 1,
+            "version": 6
+        });
+        let stem = "7691769228130549761Text presets1";
+        fs::write(
+            presets_dir.join(format!("{}.textpreset", stem)),
+            serde_json::to_string(&preset_json).unwrap(),
+        )
+        .unwrap();
+
+        let draft_obj = json!({
+            "config": {
+                "subtitle_taskinfo": []
+            },
+            "materials": {
+                "texts": [
+                    {
+                        "id": "SUB1",
+                        "type": "subtitle",
+                        "add_type": 2,
+                        "group_id": "import_1798405780448",
+                        "language": "",
+                        "recognize_task_id": "",
+                        "recognize_text": "",
+                        "words": { "start_time": [], "end_time": [], "text": [] },
+                        "current_words": { "start_time": [], "end_time": [], "text": [] },
+                        "is_words_linear": false,
+                        "text_color": "#ffffff",
+                        "content": serde_json::to_string(&json!({
+                            "text": "Pidget got feathers",
+                            "styles": [{ "range": [0, 19], "size": 5.0 }]
+                        })).unwrap()
+                    },
+                    {
+                        "id": "SUB2",
+                        "type": "subtitle",
+                        "add_type": 2,
+                        "group_id": "import_1798405780448",
+                        "language": "",
+                        "recognize_task_id": "",
+                        "recognize_text": "",
+                        "words": { "start_time": [], "end_time": [], "text": [] },
+                        "current_words": { "start_time": [], "end_time": [], "text": [] },
+                        "is_words_linear": false,
+                        "text_color": "#ffffff",
+                        "content": serde_json::to_string(&json!({
+                            "text": "King of sky",
+                            "styles": [{ "range": [0, 11], "size": 5.0 }]
+                        })).unwrap()
+                    },
+                    {
+                        "id": "TXT1",
+                        "type": "text",
+                        "add_type": 0,
+                        "group_id": "",
+                        "language": "",
+                        "recognize_task_id": "",
+                        "recognize_text": "",
+                        "words": { "start_time": [], "end_time": [], "text": [] },
+                        "text_color": "#ffffff",
+                        "content": serde_json::to_string(&json!({
+                            "text": "Made",
+                            "styles": [{ "range": [0, 4], "size": 5.0 }]
+                        })).unwrap()
+                    }
+                ],
+                "material_animations": []
+            },
+            "tracks": [
+                {
+                    "type": "text",
+                    "segments": [
+                        {
+                            "id": "S1",
+                            "material_id": "SUB1",
+                            "extra_material_refs": [],
+                            "target_timerange": { "start": 200000, "duration": 1800000 },
+                            "clip": { "scale": { "x": 1.0, "y": 1.0 }, "transform": { "x": 0.0, "y": 0.0 } }
+                        },
+                        {
+                            "id": "S2",
+                            "material_id": "SUB2",
+                            "extra_material_refs": [],
+                            "target_timerange": { "start": 2500000, "duration": 1200000 },
+                            "clip": { "scale": { "x": 1.0, "y": 1.0 }, "transform": { "x": 0.0, "y": 0.0 } }
+                        }
+                    ]
+                },
+                {
+                    "type": "text",
+                    "segments": [
+                        {
+                            "id": "S3",
+                            "material_id": "TXT1",
+                            "extra_material_refs": [],
+                            "target_timerange": { "start": 3000000, "duration": 700000 },
+                            "clip": { "scale": { "x": 0.8, "y": 0.8 }, "transform": { "x": 0.1, "y": -0.5 } }
+                        }
+                    ]
+                }
+            ]
+        });
+        let draft_str = serde_json::to_string(&draft_obj).unwrap();
+        fs::write(proj_dir.join("draft_content.json"), &draft_str).unwrap();
+        fs::write(tl_dir.join("draft_content.json"), &draft_str).unwrap();
+
+        let upgraded = unlock_local_captions_in_file(&proj_dir, None).unwrap();
+        assert_eq!(upgraded, 2);
+
+        let out: Value = serde_json::from_str(&fs::read_to_string(proj_dir.join("draft_content.json")).unwrap()).unwrap();
+        let texts = out["materials"]["texts"].as_array().unwrap();
+
+        let sub1 = texts.iter().find(|t| t["id"] == "SUB1").unwrap();
+        assert_eq!(sub1["add_type"], 1);
+        assert_eq!(sub1["group_id"], "en-US_1798405780448");
+        assert_eq!(sub1["language"], "en-US");
+        assert!(!sub1["recognize_task_id"].as_str().unwrap().is_empty());
+        assert_eq!(sub1["recognize_text"], "Pidget got feathers");
+        let w_toks: Vec<&str> = sub1["words"]["text"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        assert_eq!(w_toks, vec!["Pidget", " ", "got", " ", "feathers"]);
+        let w_st: Vec<i64> = sub1["words"]["start_time"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+        let w_en: Vec<i64> = sub1["words"]["end_time"].as_array().unwrap().iter().map(|v| v.as_i64().unwrap()).collect();
+        assert_eq!(w_st.first().copied().unwrap(), 0);
+        assert_eq!(w_en.last().copied().unwrap(), 1800);
+        for i in 0..w_st.len() {
+            assert!(w_st[i] <= w_en[i]);
+            if i > 0 {
+                assert!(w_st[i] >= w_en[i - 1]);
+            }
+        }
+
+        let sub2 = texts.iter().find(|t| t["id"] == "SUB2").unwrap();
+        assert_eq!(sub2["add_type"], 1);
+        assert_eq!(sub2["group_id"], "en-US_1798405780448");
+        assert_eq!(sub2["words"]["end_time"].as_array().unwrap().last().unwrap().as_i64().unwrap(), 1200);
+
+        let txt1 = texts.iter().find(|t| t["id"] == "TXT1").unwrap();
+        assert_eq!(txt1["type"], "text");
+        assert_eq!(txt1["add_type"], 0);
+        assert!(txt1["words"]["text"].as_array().unwrap().is_empty());
+
+        let ti = out["config"]["subtitle_taskinfo"].as_array().unwrap();
+        assert_eq!(ti.len(), 1);
+        assert_eq!(ti[0]["id"], sub1["recognize_task_id"]);
+        let ti_c: Value = serde_json::from_str(ti[0]["content"].as_str().unwrap()).unwrap();
+        assert_eq!(ti_c["utterances"].as_array().unwrap().len(), 2);
+
+        let applied = apply_template_to_file_with_presets(
+            &base_dir,
+            Some(&presets_dir),
+            &format!("ccpreset:{}", stem),
+            &proj_dir,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(applied, 2);
+
+        let out2: Value = serde_json::from_str(&fs::read_to_string(proj_dir.join("draft_content.json")).unwrap()).unwrap();
+        let t2 = out2["materials"]["texts"].as_array().unwrap();
+        assert_eq!(t2.iter().find(|t| t["id"] == "SUB1").unwrap()["text_color"], "#e10000");
+        assert_eq!(t2.iter().find(|t| t["id"] == "SUB2").unwrap()["text_color"], "#e10000");
+        assert_eq!(t2.iter().find(|t| t["id"] == "TXT1").unwrap()["text_color"], "#ffffff");
+        assert_eq!(out2["tracks"][1]["segments"][0]["clip"]["transform"]["y"], -0.5);
 
         let _ = fs::remove_dir_all(&tmp);
     }

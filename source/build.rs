@@ -140,6 +140,11 @@ fn main() {
             1,
         ),
         (
+            r"overrides\FunctionPanel\text\Edit\EditSettingView.qml".into(),
+            cap_root.join(r"overrides\FunctionPanel\text\Edit\EditSettingView.qml"),
+            1,
+        ),
+        (
             r"overrides\FunctionPanel\text\Edit\TemplateThirdTabSubView.qml".into(),
             cap_root.join(r"overrides\FunctionPanel\text\Edit\TemplateThirdTabSubView.qml"),
             1,

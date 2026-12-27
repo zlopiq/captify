@@ -291,7 +291,7 @@ LVModalDialog {
                     theme_card: "",
                     theme_accent: "#00c1cd",
                     update_available: "",
-                    captify_version: "1.2.11",
+                    captify_version: "1.2.12",
                     theme_text: ""
                 })
 

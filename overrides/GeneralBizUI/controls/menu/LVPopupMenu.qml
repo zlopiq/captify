@@ -313,6 +313,32 @@ LVMenu {
             });
             container.addItem(saveAct);
             container.itemArray.push(saveAct);
+            let unlockAct = root.delegate.createObject(container, {
+                modelData: {
+                    text: "Unlock templates for local captions",
+                    enabled: true,
+                    checked: false,
+                    itemVisible: true,
+                    separator: false,
+                    shortcut: "",
+                    subItems: []
+                },
+                checkable: item_checkable,
+                menuHasIcon: menuHasIcon
+            });
+            unlockAct.triggered.connect(function() {
+                var h = null;
+                try { h = captifyFindHook() || hookAtBuild; } catch (e0) { h = hookAtBuild; }
+                if (h) {
+                    try {
+                        h.tplReqJson = JSON.stringify({ op: "unlock_local_captions", restart: true });
+                        h.tplReqSeq = h.tplReqSeq + 1;
+                    } catch (e1) {}
+                }
+                root.close();
+            });
+            container.addItem(unlockAct);
+            container.itemArray.push(unlockAct);
         }
     }
 

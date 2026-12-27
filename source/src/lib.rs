@@ -3575,6 +3575,53 @@ fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) 
             }
             st.tpl_rev = st.tpl_rev.wrapping_add(1);
         }
+        "unlock_local_captions" => {
+            let restart = val.get("restart").and_then(|v| v.as_bool()).unwrap_or(true);
+            if let Some((pn, pd)) = detect_active_project_dir(proj_title) {
+                let dc_path = pd.join("draft_content.json");
+                let pending_path = pd.join("draft_content.json.captify_pending");
+                let dst_opt = if restart { Some(pending_path.as_path()) } else { None };
+                match caption_tpl::unlock_local_captions_in_file(&pd, dst_opt) {
+                    Ok(cnt) => {
+                        if restart {
+                            let exe = base.join("Captify.exe");
+                            let p_str = pending_path.to_string_lossy().into_owned();
+                            let d_str = dc_path.to_string_lossy().into_owned();
+                            let mut spawned = Command::new(&exe)
+                                .args(["--apply-draft-and-restart", &p_str, &d_str])
+                                .creation_flags(0x0000_0008 | 0x0000_0200 | 0x0100_0000 | 0x0800_0000)
+                                .spawn();
+                            if spawned.is_err() {
+                                spawned = Command::new(&exe)
+                                    .args(["--apply-draft-and-restart", &p_str, &d_str])
+                                    .creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000)
+                                    .spawn();
+                            }
+                            match spawned {
+                                Ok(ch) => {
+                                    st.tpl_status = format!("Unlocked {} local caption(s), restarting...", cnt);
+                                    cce_log(&base, &format!("Unlock local captions pid={} ({} captions in {})", ch.id(), cnt, pn));
+                                }
+                                Err(e) => {
+                                    st.tpl_status = format!("Restart failed: {}", e);
+                                    cce_log(&base, &format!("Unlock local captions restart spawn err: {}", e));
+                                }
+                            }
+                        } else {
+                            st.tpl_status = format!("Unlocked {} local caption(s) (reopen project)", cnt);
+                            cce_log(&base, &format!("Unlock local captions ({} captions in {})", cnt, pn));
+                        }
+                    }
+                    Err(e) => {
+                        st.tpl_status = e.clone();
+                        cce_log(&base, &format!("Unlock local captions err ({}): {}", pn, e));
+                    }
+                }
+            } else {
+                st.tpl_status = "No active project found".into();
+            }
+            st.tpl_rev = st.tpl_rev.wrapping_add(1);
+        }
         "open_folder" => {
             let d = caption_tpl::templates_dir(&base);
             let _ = fs::create_dir_all(&d);

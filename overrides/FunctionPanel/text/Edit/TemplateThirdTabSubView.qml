@@ -46,6 +46,7 @@ QUIShapeRectangle {
     property int lastSyncedTplRev: 0
     property bool captifyDestroying: false
     property color captifyAccent: "#00c1cd"
+    property bool applyWithAnim: false
 
     function findCaptifyHook() {
         if (captifyDestroying) return null
@@ -766,7 +767,7 @@ QUIShapeRectangle {
                                 onDoubleClicked: {
                                     root.selectedTplId = modelData.id
                                     root.selectedTplName = modelData.name || modelData.id
-                                    root.sendTplReq({ op: "apply", id: modelData.id, restart: true })
+                                    root.sendTplReq({ op: "apply", id: modelData.id, restart: true, include_anim: root.applyWithAnim })
                                 }
                             }
                         }
@@ -804,6 +805,43 @@ Right-click a caption -> Save caption template"
                     Row {
                         width: parent.width
                         spacing: 6
+                        Rectangle {
+                            width: 15
+                            height: 15
+                            radius: 3
+                            color: root.applyWithAnim ? root.captifyAccent : "#2a2e38"
+                            border.width: 1
+                            border.color: root.applyWithAnim ? root.captifyAccent : Qt.rgba(1, 1, 1, 0.22)
+                            Text {
+                                anchors.centerIn: parent
+                                visible: root.applyWithAnim
+                                text: "✓"
+                                color: "#0b1213"
+                                font.pixelSize: 9
+                                font.bold: true
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.applyWithAnim = !root.applyWithAnim
+                            }
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: "Include animation (off = clean style)"
+                            color: LVColor.Grey5_Text_Tertiary
+                            font.pixelSize: 10
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: root.applyWithAnim = !root.applyWithAnim
+                            }
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: 6
 
                         Rectangle {
                             width: Math.max(80, parent.width - 104)
@@ -827,7 +865,7 @@ Right-click a caption -> Save caption template"
                                 hoverEnabled: true
                                 enabled: root.selectedTplId.length > 0
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.sendTplReq({ op: "apply", id: root.selectedTplId, restart: true })
+                                onClicked: root.sendTplReq({ op: "apply", id: root.selectedTplId, restart: true, include_anim: root.applyWithAnim })
                             }
                         }
 

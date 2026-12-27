@@ -258,6 +258,7 @@ pub fn save_template_from_project(
     name: &str,
     project_name: &str,
     project_dir: &Path,
+    include_anim: bool,
 ) -> Result<(String, String), String> {
     let dc_path = freshest_draft_path(project_dir);
     let raw = fs::read_to_string(&dc_path)
@@ -421,7 +422,7 @@ pub fn save_template_from_project(
         "source_project": project_name,
         "style": style0,
         "text_props": text_props,
-        "animation": anim_opt.cloned().unwrap_or(Value::Null),
+        "animation": if include_anim { anim_opt.cloned().unwrap_or(Value::Null) } else { Value::Null },
         "clip_transform": clip_opt.and_then(|c| c.get("transform")).cloned().unwrap_or_else(|| json!({"x": 0.0, "y": -0.73})),
     });
 
@@ -447,6 +448,7 @@ pub fn apply_template_to_file(
     tpl_id: &str,
     project_dir: &Path,
     out_path_override: Option<&Path>,
+    include_anim: bool,
 ) -> Result<usize, String> {
     let safe_id = tpl_id.trim();
     if safe_id.is_empty() || safe_id.contains('\\') || safe_id.contains('/') || safe_id.contains("..") {
@@ -470,7 +472,11 @@ pub fn apply_template_to_file(
 
     let tpl_style = tpl.get("style").cloned().unwrap_or_else(|| json!({}));
     let tpl_props = tpl.get("text_props").and_then(|v| v.as_object()).cloned();
-    let tpl_anim = tpl.get("animation").filter(|v| v.is_object()).cloned();
+    let tpl_anim = if include_anim {
+        tpl.get("animation").filter(|v| v.is_object()).cloned()
+    } else {
+        None
+    };
 
     let mut targets: Vec<(String, String, Vec<String>, i64)> = Vec::new();
     if let Some(tracks) = draft.get("tracks").and_then(|v| v.as_array()) {
@@ -551,8 +557,8 @@ pub fn apply_template_to_file(
     }
 
     let mut new_refs: Vec<(String, String)> = Vec::new();
-    if let Some(base_anim) = tpl_anim {
-        if let Some(anims) = draft.pointer_mut("/materials/material_animations").and_then(|v| v.as_array_mut()) {
+    if let Some(anims) = draft.pointer_mut("/materials/material_animations").and_then(|v| v.as_array_mut()) {
+        if let Some(base_anim) = tpl_anim {
             for (idx, (sid, refs, dur)) in anim_updates.into_iter().enumerate() {
                 let mut na = base_anim.clone();
                 if let Some(am) = na.as_object_mut() {
@@ -580,6 +586,16 @@ pub fn apply_template_to_file(
                     }));
                     if !sid.is_empty() {
                         new_refs.push((sid, nid));
+                    }
+                }
+            }
+        } else {
+            for (_sid, refs, _dur) in anim_updates {
+                for rid in &refs {
+                    if let Some(ma) = anims.iter_mut().find(|a| a.get("id").and_then(|x| x.as_str()) == Some(rid.as_str())) {
+                        if let Some(mm) = ma.as_object_mut() {
+                            mm.insert("animations".into(), json!([]));
+                        }
                     }
                 }
             }

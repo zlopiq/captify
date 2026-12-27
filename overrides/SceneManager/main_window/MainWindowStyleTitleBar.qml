@@ -1961,7 +1961,9 @@ Rectangle {
         function onOpenSaveTplSeqChanged() {
             if (capTitleHook.openSaveTplSeq > 0) {
                 saveTplNameInput.text = ""
+                saveTplDlg.includeAnim = false
                 saveTplDlg.show()
+                saveTplDlg.raise()
                 saveTplDlg.requestActivate()
                 saveTplNameInput.forceActiveFocus()
             }
@@ -1973,7 +1975,8 @@ Rectangle {
         objectName: "CaptifyExportDialog"
         title: "Save Caption Template"
         width: 360
-        height: 162
+        height: 192
+        property bool includeAnim: false
         flags: Qt.Dialog | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
         modality: Qt.ApplicationModal
         color: capTitleHook.themeBg
@@ -1983,7 +1986,7 @@ Rectangle {
         function submitSave() {
             var nm = saveTplNameInput.text.trim()
             if (nm.length === 0) nm = "My Caption"
-            capTitleHook.tplReqJson = JSON.stringify({ op: "save", name: nm })
+            capTitleHook.tplReqJson = JSON.stringify({ op: "save", name: nm, include_anim: saveTplDlg.includeAnim })
             capTitleHook.tplReqSeq = capTitleHook.tplReqSeq + 1
             saveTplDlg.close()
         }
@@ -2008,7 +2011,7 @@ Rectangle {
                 x: 18
                 y: 42
                 width: parent.width - 36
-                text: "Saves the style and caption animation to My templates."
+                text: "Saves font, color, and outline to My templates."
                 color: Qt.rgba(capTitleHook.txtCol.r, capTitleHook.txtCol.g, capTitleHook.txtCol.b, 0.65)
                 font.pixelSize: 11
                 elide: Text.ElideRight
@@ -2042,9 +2045,47 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     x: 10
                     visible: saveTplNameInput.text.length === 0
-                    text: "Template name (e.g. Red Bounce)"
+                    text: "Template name (e.g. Red Bold)"
                     color: Qt.rgba(capTitleHook.txtCol.r, capTitleHook.txtCol.g, capTitleHook.txtCol.b, 0.4)
                     font.pixelSize: 12
+                }
+            }
+
+            Row {
+                x: 18
+                y: 112
+                spacing: 8
+                Rectangle {
+                    width: 16
+                    height: 16
+                    radius: 3
+                    color: saveTplDlg.includeAnim ? capTitleHook.accCol : capTitleHook.themeCard
+                    border.width: 1
+                    border.color: saveTplDlg.includeAnim ? capTitleHook.accCol : Qt.rgba(1, 1, 1, 0.22)
+                    Text {
+                        anchors.centerIn: parent
+                        visible: saveTplDlg.includeAnim
+                        text: "✓"
+                        color: capTitleHook.accInk
+                        font.pixelSize: 10
+                        font.bold: true
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: saveTplDlg.includeAnim = !saveTplDlg.includeAnim
+                    }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "Include caption animation (glow/karaoke)"
+                    color: Qt.rgba(capTitleHook.txtCol.r, capTitleHook.txtCol.g, capTitleHook.txtCol.b, 0.85)
+                    font.pixelSize: 11
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: saveTplDlg.includeAnim = !saveTplDlg.includeAnim
+                    }
                 }
             }
 

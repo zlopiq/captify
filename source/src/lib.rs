@@ -3461,8 +3461,9 @@ fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) 
         }
         "save" => {
             let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let include_anim = val.get("include_anim").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some((pn, pd)) = detect_active_project_dir(proj_title) {
-                match caption_tpl::save_template_from_project(&base, name, &pn, &pd) {
+                match caption_tpl::save_template_from_project(&base, name, &pn, &pd, include_anim) {
                     Ok((_id, dname)) => {
                         st.tpl_list_json = caption_tpl::list_templates_json(&base);
                         st.tpl_status = format!("Saved \"{}\"", dname);
@@ -3491,11 +3492,12 @@ fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) 
         "apply" => {
             let id = val.get("id").and_then(|v| v.as_str()).unwrap_or("");
             let restart = val.get("restart").and_then(|v| v.as_bool()).unwrap_or(false);
+            let include_anim = val.get("include_anim").and_then(|v| v.as_bool()).unwrap_or(false);
             if let Some((pn, pd)) = detect_active_project_dir(proj_title) {
                 let dc_path = pd.join("draft_content.json");
                 let pending_path = pd.join("draft_content.json.captify_pending");
                 let dst_opt = if restart { Some(pending_path.as_path()) } else { None };
-                match caption_tpl::apply_template_to_file(&base, id, &pd, dst_opt) {
+                match caption_tpl::apply_template_to_file(&base, id, &pd, dst_opt, include_anim) {
                     Ok(cnt) => {
                         if restart {
                             let exe = base.join("Captify.exe");

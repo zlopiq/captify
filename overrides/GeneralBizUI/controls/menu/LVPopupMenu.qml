@@ -96,28 +96,40 @@ LVMenu {
     }
     
     function captifyFindHook() {
-        var win = root.Window.window
-        var start = win && win.contentItem ? win.contentItem : null
-        if (!start) return null
-        var st = [start]
-        var n = 0
-        while (st.length > 0 && n < 20000) {
-            var it = st.pop()
-            if (!it) continue
-            n++
-            try {
-                if (it.objectName === "CaptifyTitleHook") return it
-            } catch (eo) { continue }
-            try {
-                var ks = it.children
-                for (var k = 0; ks && k < ks.length; k++) st.push(ks[k])
-            } catch (e) {}
-            try {
-                var ds = it.data
-                for (var d = 0; ds && d < ds.length; d++) {
-                    if (ds[d] && ds[d].objectName === "CaptifyTitleHook") return ds[d]
-                }
-            } catch (e2) {}
+        var starts = []
+        try {
+            var win = root.Window.window
+            if (win && win.contentItem) starts.push(win.contentItem)
+        } catch (e0) {}
+        try {
+            if (root.parent) {
+                var p = root.parent
+                while (p.parent) p = p.parent
+                starts.push(p)
+            }
+        } catch (e1) {}
+        if (starts.length === 0) return null
+        for (var s = 0; s < starts.length; s++) {
+            var st = [starts[s]]
+            var n = 0
+            while (st.length > 0 && n < 25000) {
+                var it = st.pop()
+                if (!it) continue
+                n++
+                try {
+                    if (it.objectName === "CaptifyTitleHook") return it
+                } catch (eo) { continue }
+                try {
+                    var ks = it.children
+                    for (var k = 0; ks && k < ks.length; k++) st.push(ks[k])
+                } catch (e) {}
+                try {
+                    var ds = it.data
+                    for (var d = 0; ds && d < ds.length; d++) {
+                        if (ds[d] && ds[d].objectName === "CaptifyTitleHook") return ds[d]
+                    }
+                } catch (e2) {}
+            }
         }
         return null
     }
@@ -284,14 +296,16 @@ LVMenu {
                 checkable: item_checkable,
                 menuHasIcon: menuHasIcon
             });
+            let hookAtBuild = captifyFindHook();
             saveAct.triggered.connect(function() {
+                var h = null;
+                try { h = captifyFindHook() || hookAtBuild; } catch (e0) { h = hookAtBuild; }
                 root.close();
-                try {
-                    var h = captifyFindHook();
-                    if (h) {
-                        h.openSaveTplSeq = h.openSaveTplSeq + 1;
-                    }
-                } catch (e) {}
+                if (h) {
+                    Qt.callLater(function() {
+                        try { h.openSaveTplSeq = h.openSaveTplSeq + 1; } catch (e1) {}
+                    });
+                }
             });
             container.addItem(saveAct);
             container.itemArray.push(saveAct);

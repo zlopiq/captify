@@ -105,7 +105,9 @@ LVMenu {
             var it = st.pop()
             if (!it) continue
             n++
-            if (it.objectName === "CaptifyTitleHook") return it
+            try {
+                if (it.objectName === "CaptifyTitleHook") return it
+            } catch (eo) { continue }
             try {
                 var ks = it.children
                 for (var k = 0; ks && k < ks.length; k++) st.push(ks[k])
@@ -215,10 +217,12 @@ LVMenu {
             });
             saveAct.triggered.connect(function() {
                 root.close();
-                var h = captifyFindHook();
-                if (h) {
-                    h.openSaveTplSeq = h.openSaveTplSeq + 1;
-                }
+                try {
+                    var h = captifyFindHook();
+                    if (h) {
+                        h.openSaveTplSeq = h.openSaveTplSeq + 1;
+                    }
+                } catch (e) {}
             });
             container.addItem(saveAct);
             container.itemArray.push(saveAct);

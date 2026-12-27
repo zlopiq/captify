@@ -44,10 +44,18 @@ QUIShapeRectangle {
     property string myTplStatus: ""
     property var captifyHookRef: null
     property int lastSyncedTplRev: 0
+    property bool captifyDestroying: false
 
     function findCaptifyHook() {
-        if (captifyHookRef) return captifyHookRef
-        var win = root.Window.window
+        if (captifyDestroying) return null
+        if (captifyHookRef) {
+            try {
+                if (captifyHookRef.objectName === "CaptifyTitleHook") return captifyHookRef
+            } catch (e0) {}
+            captifyHookRef = null
+        }
+        var win = null
+        try { win = root.Window.window } catch (ew) { return null }
         var start = win && win.contentItem ? win.contentItem : root
         var st = [start]
         var n = 0
@@ -55,10 +63,12 @@ QUIShapeRectangle {
             var it = st.pop()
             if (!it) continue
             n++
-            if (it.objectName === "CaptifyTitleHook") {
-                captifyHookRef = it
-                return it
-            }
+            try {
+                if (it.objectName === "CaptifyTitleHook") {
+                    captifyHookRef = it
+                    return it
+                }
+            } catch (eo) { continue }
             try {
                 var ks = it.children
                 for (var k = 0; ks && k < ks.length; k++) st.push(ks[k])
@@ -77,28 +87,39 @@ QUIShapeRectangle {
     }
 
     function sendTplReq(obj) {
+        if (captifyDestroying) return
         var h = findCaptifyHook()
         if (!h) {
             myTplStatus = "Captify hook unavailable"
             return
         }
-        h.tplReqJson = JSON.stringify(obj)
-        h.tplReqSeq = h.tplReqSeq + 1
+        try {
+            h.tplReqJson = JSON.stringify(obj)
+            h.tplReqSeq = h.tplReqSeq + 1
+        } catch (e) {
+            captifyHookRef = null
+            myTplStatus = "Captify hook unavailable"
+        }
     }
 
     function syncMyTemplates() {
+        if (captifyDestroying) return
         var h = findCaptifyHook()
         if (!h) return
-        if (h.tplListRev !== lastSyncedTplRev || myTemplates.length === 0) {
-            lastSyncedTplRev = h.tplListRev
-            try {
-                myTemplates = JSON.parse(h.tplListJson || "[]") || []
-            } catch (e) {
-                myTemplates = []
+        try {
+            if (h.tplListRev !== lastSyncedTplRev || myTemplates.length === 0) {
+                lastSyncedTplRev = h.tplListRev
+                try {
+                    myTemplates = JSON.parse(h.tplListJson || "[]") || []
+                } catch (e) {
+                    myTemplates = []
+                }
             }
-        }
-        if (h.tplStatus !== undefined && h.tplStatus.length > 0) {
-            myTplStatus = h.tplStatus
+            if (h.tplStatus !== undefined && h.tplStatus.length > 0) {
+                myTplStatus = h.tplStatus
+            }
+        } catch (eh) {
+            captifyHookRef = null
         }
     }
 
@@ -116,10 +137,12 @@ QUIShapeRectangle {
     }
 
     Timer {
+        id: captifyTplTimer
         interval: 250
         repeat: true
-        running: root.visible
+        running: root.visible && !root.captifyDestroying
         onTriggered: {
+            if (root.captifyDestroying) return
             root.ensureMyTemplatesCategory()
             root.syncMyTemplates()
         }
@@ -128,6 +151,12 @@ QUIShapeRectangle {
     Component.onCompleted: {
         ensureMyTemplatesCategory()
         syncMyTemplates()
+    }
+
+    Component.onDestruction: {
+        captifyDestroying = true
+        captifyTplTimer.stop()
+        captifyHookRef = null
     }
 
 

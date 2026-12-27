@@ -706,6 +706,14 @@ Item {
         ensureSolidBg()
     }
 
+    Component.onDestruction: {
+        themeDelay.stop()
+        themeLate.stop()
+        savedGrads = []
+        savedCols = []
+        forcedBgItems = []
+    }
+
     Timer {
         id: themeDelay
         interval: 250
@@ -1339,6 +1347,8 @@ struct LvColorSlot {
 
 struct InjectedBar {
     item_ptr: usize,
+    win_id: usize,
+    root_ptr: usize,
     is_settings: bool,
     is_export: bool,
     is_editor: bool,
@@ -1467,6 +1477,8 @@ struct RuntimeState {
     ticks: u64,
     last_state_write: u64,
     injected_bars: HashMap<usize, InjectedBar>,
+    prev_alive_wins: HashSet<usize>,
+    home_dwm_done: HashSet<usize>,
     hooked_engines: HashSet<usize>,
     cce: CceJob,
     last_trigger_sig: u64,
@@ -2829,6 +2841,8 @@ unsafe fn try_inject_native_bar(
         if !pane.is_null() {
             return Some(InjectedBar {
                 item_ptr: pane as usize,
+                win_id: (api.fn_win_id)(win),
+                root_ptr: root as usize,
                 is_settings: true,
                 is_export: false,
                 is_editor: false,
@@ -2858,6 +2872,8 @@ unsafe fn try_inject_native_bar(
         if !hook.is_null() {
             return Some(InjectedBar {
                 item_ptr: hook as usize,
+                win_id: (api.fn_win_id)(win),
+                root_ptr: root as usize,
                 is_settings: false,
                 is_export: true,
                 is_editor: false,
@@ -2887,6 +2903,8 @@ unsafe fn try_inject_native_bar(
         if !hook.is_null() {
             return Some(InjectedBar {
                 item_ptr: hook as usize,
+                win_id: (api.fn_win_id)(win),
+                root_ptr: root as usize,
                 is_settings: false,
                 is_export: false,
                 is_editor: true,
@@ -2939,6 +2957,8 @@ unsafe fn try_inject_native_bar(
     (api.fn_set_parent_item)(item, root);
     Some(InjectedBar {
         item_ptr: item as usize,
+        win_id: (api.fn_win_id)(win),
+        root_ptr: root as usize,
         is_settings: false,
         is_export: false,
         is_editor,
@@ -3479,20 +3499,28 @@ fn handle_caption_tpl_req(st: &mut RuntimeState, proj_title: &str, req_s: &str) 
                     Ok(cnt) => {
                         if restart {
                             let exe = base.join("Captify.exe");
-                            let ps = format!(
-                                "Start-Sleep -Milliseconds 350; Stop-Process -Name CapCut -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 700; Copy-Item -LiteralPath '{}' -Destination '{}' -Force; Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue; if (Test-Path '{}') {{ Start-Process -FilePath '{}' -ArgumentList '--launch' }}",
-                                pending_path.display().to_string().replace('\'', "''"),
-                                dc_path.display().to_string().replace('\'', "''"),
-                                pending_path.display().to_string().replace('\'', "''"),
-                                exe.display().to_string().replace('\'', "''"),
-                                exe.display().to_string().replace('\'', "''")
-                            );
-                            let _ = Command::new("powershell")
-                                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &ps])
-                                .creation_flags(0x08000000)
+                            let p_str = pending_path.to_string_lossy().into_owned();
+                            let d_str = dc_path.to_string_lossy().into_owned();
+                            let mut spawned = Command::new(&exe)
+                                .args(["--apply-draft-and-restart", &p_str, &d_str])
+                                .creation_flags(0x0000_0008 | 0x0000_0200 | 0x0100_0000 | 0x0800_0000)
                                 .spawn();
-                            st.tpl_status = format!("Applying to {} caption(s), restarting CapCut...", cnt);
-                            cce_log(&base, &format!("Caption template {} apply+restart ({} captions in {})", id, cnt, pn));
+                            if spawned.is_err() {
+                                spawned = Command::new(&exe)
+                                    .args(["--apply-draft-and-restart", &p_str, &d_str])
+                                    .creation_flags(0x0000_0008 | 0x0000_0200 | 0x0800_0000)
+                                    .spawn();
+                            }
+                            match spawned {
+                                Ok(ch) => {
+                                    st.tpl_status = format!("Applying to {} caption(s), restarting CapCut...", cnt);
+                                    cce_log(&base, &format!("Caption template {} apply+restart pid={} ({} captions in {})", id, ch.id(), cnt, pn));
+                                }
+                                Err(e) => {
+                                    st.tpl_status = format!("Restart failed: {}", e);
+                                    cce_log(&base, &format!("Caption template {} restart spawn err: {}", id, e));
+                                }
+                            }
                         } else {
                             st.tpl_status = format!("Applied to {} caption(s) (reopen project)", cnt);
                             cce_log(&base, &format!("Caption template {} applied ({} captions in {})", id, cnt, pn));
@@ -4201,20 +4229,25 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
             }
 
             if is_home {
-                let bb = DWM_BLURBEHIND {
-                    dw_flags: 1,
-                    f_enable: 0,
-                    h_rgn_blur: 0,
-                    f_transition_on_maximized: 0,
-                };
-                DwmEnableBlurBehindWindow(wid as isize, &bb);
-                let m = MARGINS { cx_left: 0, cx_right: 0, cy_top: 0, cy_bottom: 0 };
-                DwmExtendFrameIntoClientArea(wid as isize, &m);
-                if (exstyle & 0x0008_0000) != 0 {
-                    SetLayeredWindowAttributes(wid as isize, 0, 255, 2);
+                let first_dwm = st.home_dwm_done.insert(wkey);
+                if first_dwm {
+                    let bb = DWM_BLURBEHIND {
+                        dw_flags: 1,
+                        f_enable: 0,
+                        h_rgn_blur: 0,
+                        f_transition_on_maximized: 0,
+                    };
+                    DwmEnableBlurBehindWindow(wid as isize, &bb);
+                    let m = MARGINS { cx_left: 0, cx_right: 0, cy_top: 0, cy_bottom: 0 };
+                    DwmExtendFrameIntoClientArea(wid as isize, &m);
+                    if (exstyle & 0x0008_0000) != 0 {
+                        SetLayeredWindowAttributes(wid as isize, 0, 255, 2);
+                    }
                 }
-                let hbg = bg_hex.as_deref().unwrap_or("#0c0f12");
-                set_win_bg_color(api, w, hbg);
+                if first_dwm || cfg_changed {
+                    let hbg = bg_hex.as_deref().unwrap_or("#0c0f12");
+                    set_win_bg_color(api, w, hbg);
+                }
             } else if !is_popup_like {
                 let prev_op = st.applied_opacity.get(&wkey).copied().unwrap_or(100);
                 if want_op_pct != prev_op {
@@ -4240,6 +4273,26 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
 
             let mut newly_injected = false;
             let want_inject = (is_settings && attach_set_btn) || is_export || is_editor || is_home;
+            let root_addr = root as usize;
+            let stale_bar = st.injected_bars.get(&wkey).map(|b| {
+                !want_inject
+                    || b.win_id != wid
+                    || b.root_ptr != root_addr
+                    || b.is_settings != is_settings
+                    || b.is_export != is_export
+                    || b.is_editor != is_editor
+            }).unwrap_or(false);
+            if stale_bar {
+                st.injected_bars.remove(&wkey);
+                st.orig_colors.clear();
+                st.written_props.clear();
+                st.applied_sig.clear();
+                st.css_hidden_items.clear();
+                st.css_opacity_items.clear();
+                if st.pending_js_wait.as_ref().map(|(tk, _, _)| *tk == wkey).unwrap_or(false) {
+                    st.pending_js_wait = None;
+                }
+            }
             if want_inject && !st.injected_bars.contains_key(&wkey) {
                 if let Some(bar) = try_inject_native_bar(api, &base_dir_c, w, root, is_settings, is_export, is_editor) {
                     st.injected_bars.insert(wkey, bar);
@@ -4545,6 +4598,25 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
     }
     drop_qlist(api, &mut wlist);
 
+    let closed_any = st.prev_alive_wins.iter().any(|k| !alive_wins.contains(k));
+    if closed_any {
+        st.orig_colors.clear();
+        st.written_props.clear();
+        st.applied_sig.clear();
+        st.css_hidden_items.clear();
+        st.css_opacity_items.clear();
+    }
+    st.injected_bars.retain(|k, _| alive_wins.contains(k));
+    st.orig_win_color.retain(|k, _| alive_wins.contains(k));
+    st.applied_opacity.retain(|k, _| alive_wins.contains(k));
+    st.home_dwm_done.retain(|k| alive_wins.contains(k));
+    if let Some((tk, _, _)) = &st.pending_js_wait {
+        if !alive_wins.contains(tk) {
+            st.pending_js_wait = None;
+        }
+    }
+    st.prev_alive_wins = alive_wins;
+
     if need_lv_apply {
         apply_lv_colors(api, &mut st);
     }
@@ -4666,10 +4738,6 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
             PostMessageW(wid as isize, 0x0202, 0, lp);
         }
     }
-
-    st.injected_bars.retain(|k, _| alive_wins.contains(k));
-    st.orig_win_color.retain(|k, _| alive_wins.contains(k));
-    st.applied_opacity.retain(|k, _| alive_wins.contains(k));
 
     let export_req_opt = if let Some((wk, ew, tl, json_s)) = pending_editor_export {
         Some((wk, ew, tl, Some(json_s)))
@@ -4843,6 +4911,8 @@ pub extern "C" fn qt_plugin_instance() -> *mut c_void {
         ticks: 0,
         last_state_write: 0,
         injected_bars: HashMap::new(),
+        prev_alive_wins: HashSet::new(),
+        home_dwm_done: HashSet::new(),
         hooked_engines: HashSet::new(),
         cce: CceJob::default(),
         last_trigger_sig: 0,

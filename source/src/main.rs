@@ -291,7 +291,7 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.4";
+const VERSION: &str = "1.2.5";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -1006,6 +1006,77 @@ fn is_captify_live_fresh(base_dir: &Path) -> bool {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     ts_val.map(|t| now_s.saturating_sub(t) <= 6).unwrap_or(false)
+}
+
+fn append_runtime_log(base_dir: &Path, msg: &str) {
+    use std::io::Write;
+    let rt = base_dir.join("runtime");
+    let _ = fs::create_dir_all(&rt);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(rt.join("cce_log.txt"))
+    {
+        let _ = writeln!(f, "[{}] {}", ts, msg);
+    }
+}
+
+fn apply_draft_and_restart(base_dir: &Path, pending: &Path, draft: &Path) {
+    append_runtime_log(base_dir, &format!("restart worker start pending={} draft={}", pending.display(), draft.display()));
+    std::thread::sleep(std::time::Duration::from_millis(350));
+    let _ = Command::new("taskkill")
+        .args(["/F", "/IM", "CapCut.exe"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    for i in 0..35 {
+        if !is_capcut_running() {
+            break;
+        }
+        if i == 10 {
+            let _ = Command::new("taskkill")
+                .args(["/F", "/IM", "CapCut.exe"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    if pending.is_file() {
+        let want_len = fs::metadata(pending).map(|m| m.len()).unwrap_or(0);
+        let mut applied = false;
+        let mut last_err = String::new();
+        for _ in 0..12 {
+            match fs::copy(pending, draft) {
+                Ok(n) if n == want_len || want_len == 0 => {
+                    applied = true;
+                    break;
+                }
+                Ok(n) => {
+                    last_err = format!("size mismatch {}/{}", n, want_len);
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+        if applied {
+            let _ = fs::remove_file(pending);
+            append_runtime_log(base_dir, &format!("restart worker applied draft ({} bytes)", want_len));
+        } else {
+            append_runtime_log(base_dir, &format!("restart worker copy failed: {}", last_err));
+        }
+    } else {
+        append_runtime_log(base_dir, "restart worker pending file missing");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    match launch_capcut(base_dir) {
+        Ok(msg) => append_runtime_log(base_dir, &format!("restart worker relaunched: {}", msg)),
+        Err(e) => append_runtime_log(base_dir, &format!("restart worker relaunch failed: {}", e)),
+    }
 }
 
 fn launch_capcut(base_dir: &Path) -> Result<String, String> {
@@ -1843,6 +1914,12 @@ fn main() {
     }
     let base_dir = resolve_install_dir();
     clean_stale_exes(&base_dir);
+    if let Some(pos) = args.iter().position(|a| a == "--apply-draft-and-restart") {
+        if let (Some(pending_s), Some(draft_s)) = (args.get(pos + 1), args.get(pos + 2)) {
+            apply_draft_and_restart(&base_dir, Path::new(pending_s), Path::new(draft_s));
+        }
+        return;
+    }
     let auto_update_gui = args.iter().any(|a| a == "--update-gui");
     let no_auto_update = args.iter().any(|a| a == "--no-auto-update");
     let wait_restart = args.iter().any(|a| a == "--wait-restart");

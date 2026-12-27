@@ -111,6 +111,13 @@ fn main() {
     }
 
     let cap_root = manifest_dir.parent().unwrap();
+    for watch_dir in [
+        cap_root.join("runtime"),
+        cap_root.join(r"runtime\qt_plugins\generic"),
+    ] {
+        println!("cargo:rerun-if-changed={}", watch_dir.display());
+    }
+
     let mut items: Vec<(String, PathBuf, u8)> = vec![
         (
             r"runtime\qt_plugins\generic\captify.dll".into(),
@@ -142,12 +149,21 @@ fn main() {
     collect_dir_ext(&cap_root.join("themes"), "themes", "css", &mut items);
     collect_dir_ext(&cap_root.join("plugins"), "plugins", "js", &mut items);
 
+    for (_, abs_p, _) in &items {
+        println!("cargo:rerun-if-changed={}", abs_p.display());
+    }
+
     let mut raw = Vec::new();
-    let valid: Vec<(String, PathBuf, u8)> = items.into_iter().filter(|(_, p, _)| p.is_file()).collect();
+    let valid: Vec<(String, PathBuf, u8)> = items
+        .into_iter()
+        .filter(|(_, p, _)| p.metadata().map(|m| m.is_file() && m.len() > 0).unwrap_or(false))
+        .collect();
+    if !valid.iter().any(|(rel, _, _)| rel.ends_with("captify.dll")) {
+        println!("cargo:warning=captify.dll not staged yet; build --lib and stage before building Captify.exe");
+    }
     raw.extend_from_slice(&(valid.len() as u32).to_le_bytes());
 
     for (rel, abs_p, overwrite) in &valid {
-        println!("cargo:rerun-if-changed={}", abs_p.display());
         let data = fs::read(abs_p).unwrap_or_default();
         let rb = rel.as_bytes();
         raw.push(*overwrite);

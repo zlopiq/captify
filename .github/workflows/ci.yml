@@ -19,9 +19,22 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path runtime\qt_plugins\generic | Out-Null
           Copy-Item source\target\release\captify.dll runtime\qt_plugins\generic\captify.dll -Force
+          Remove-Item -Force -ErrorAction SilentlyContinue source\target\release\build\captify-*\out\captify_bundle.bin
       - name: Build Captify.exe
         working-directory: source
         run: cargo build --release --bin Captify
+      - name: Verify embedded captify.dll
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "captify_verify"
+          if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+          $p = Start-Process -FilePath "source\target\release\Captify.exe" -ArgumentList @("--extract", $tmp) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "extract exited $($p.ExitCode)" }
+          $dll = Join-Path $tmp "runtime\qt_plugins\generic\captify.dll"
+          if (-not (Test-Path $dll)) { throw "captify.dll missing from embedded bundle" }
+          $sz = (Get-Item $dll).Length
+          Write-Host "Verified embedded captify.dll: $sz bytes"
+          if ($sz -lt 100000) { throw "captify.dll too small: $sz" }
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: |

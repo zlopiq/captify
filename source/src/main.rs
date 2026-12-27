@@ -290,7 +290,7 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2";
+const VERSION: &str = "1.2.1";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]

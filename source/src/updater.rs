@@ -6,7 +6,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 pub const GITHUB_REPO: &str = "zlopiq/captify";
-pub const CAPTIFY_VERSION: &str = "1.2.14";
+pub const CAPTIFY_VERSION: &str = "1.2.15";
 
 type HInternet = *mut c_void;
 

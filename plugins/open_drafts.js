@@ -2,8 +2,8 @@ const plugin = {
   id: "open_drafts",
   name: "Quick Drafts Folder",
   version: "1.0.0",
-  author: "Captify Community",
-  description: "Opens your active CapCut Drafts folder immediately in Windows Explorer.",
+  author: "zlopiq",
+  description: "Opens your CapCut projects folder.",
   onRun: function(api) {
     if (api.paths && api.paths.drafts) {
       api.openFolder(api.paths.drafts)

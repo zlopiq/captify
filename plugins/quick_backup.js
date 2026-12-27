@@ -2,8 +2,8 @@ const plugin = {
   id: "quick_backup",
   name: "Quick Project Backup",
   version: "1.0.0",
-  author: "Captify Core",
-  description: "One-click timestamped backup of your newest CapCut draft into Captify backups.",
+  author: "zlopiq",
+  description: "Backs up your latest CapCut project.",
   onRun: function(api) {
     if (!api.project || !api.project.dir) {
       api.log("No active CapCut project found")

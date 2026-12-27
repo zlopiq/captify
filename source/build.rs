@@ -154,6 +154,11 @@ fn main() {
             cap_root.join(r"overrides\GeneralBizUI\controls\menu\LVPopupMenu.qml"),
             1,
         ),
+        (
+            r"overrides\GeneralBiz\personal_page\userinfo\PersonalUserInfo.qml".into(),
+            cap_root.join(r"overrides\GeneralBiz\personal_page\userinfo\PersonalUserInfo.qml"),
+            1,
+        ),
     ];
 
     collect_dir_ext(&cap_root.join("themes"), "themes", "css", &mut items);

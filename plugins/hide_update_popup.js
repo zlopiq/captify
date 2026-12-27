@@ -2,8 +2,8 @@ const plugin = {
   id: "hide_update_popup",
   name: "Auto-Hide Update Popup",
   version: "1.0.0",
-  author: "Captify Core",
-  description: "Automatically hides CapCut's startup Version Update popup dialog inside Qt6.",
+  author: "zlopiq",
+  description: "Hides the update popup on startup.",
   onLoad: function(api) {
     api.hideClass("UpdateDialogUI")
   },

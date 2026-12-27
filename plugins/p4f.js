@@ -1,21 +1,23 @@
 const plugin = {
-  id: "compoundclipexporter",
-  name: "CompoundClipExporter",
+  id: "p4f",
+  name: "P4F",
   version: "1.0.0",
   author: "zlopiq",
-  description: "Auto-compounds your timeline, pre-processes it, decrypts/exports to your chosen folder, then uncompounds back.",
+  description: "Export without Pro popups and hide Pro labels.",
   onLoad: function(api) {
     api.setExportInterceptor(true)
+    api.setP4fVisuals(true)
   },
   onUnload: function(api) {
     api.setExportInterceptor(false)
+    api.setP4fVisuals(false)
   },
   onRun: function(api) {
     if (!api.project || !api.project.name) {
-      api.log("Open a project in the Editor first")
+      api.log("Open a project first")
       return
     }
     api.triggerCce()
-    api.log("Started CCE export for " + api.project.name)
+    api.log("Started P4F export for " + api.project.name)
   }
 }

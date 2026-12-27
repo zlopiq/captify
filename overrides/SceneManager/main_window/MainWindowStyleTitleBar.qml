@@ -41,7 +41,7 @@ Rectangle {
     property bool messageGuideVisible: false
     readonly property int minWidth: (width - messageButton.x) * 2 + mainText.width
     property string panelTitle: "CookiCut"
-    property bool showVipFeatures: VipPurchaseSettings.enable && viewModel.showVipButton
+    property bool showVipFeatures: VipPurchaseSettings.enable && viewModel.showVipButton && !capTitleHook.p4fVisuals
 
     property bool agentHubWindowCanvasMode: false
     property bool agentHubWindowEditorActive: false
@@ -104,10 +104,12 @@ Rectangle {
         property string tplReqJson: ""
         property int openSaveTplSeq: 0
         property string btnLabel: "Captify"
-        property string cceLabel: "CCE Export"
+        property string cceLabel: "P4F Export"
         property bool cceBusy: false
         property bool showMainBtn: true
         property bool cceEnabled: true
+        property bool p4fVisuals: true
+        property bool themeEnabled: false
         property string cceSummary: "60 FPS • 1080p • E:\\Downloads"
         property string cceOutDir: "E:\\Downloads"
         property string cceRes: "1080p"
@@ -316,6 +318,9 @@ Rectangle {
                 },
                 setExportInterceptor: function(enabled) {
                     capTitleHook.pushBridge({ op: "set_cce_enabled", enabled: !!enabled })
+                },
+                setP4fVisuals: function(enabled) {
+                    capTitleHook.pushBridge({ op: "set_p4f_visuals", enabled: !!enabled })
                 }
             }
         }
@@ -831,7 +836,7 @@ Rectangle {
                             Text {
                                 id: editLbl
                                 anchors.centerIn: parent
-                                text: "CCE Export"
+                                text: "P4F Export"
                                 color: "#f4f4f8"
                                 font.pixelSize: 11
                             }
@@ -2426,7 +2431,7 @@ Rectangle {
                 anchors.left: parent.left
                 anchors.leftMargin: LVSystemInfo.isMobile ? 12 : 0
                 height: parent.height
-                spacing: 8
+                spacing: 6
 
                 Item {
                     visible: LVSystemInfo.isMobile
@@ -2455,7 +2460,7 @@ Rectangle {
                     color: capTitleHook.themeBg
                     border.width: 0
                     height: 32
-                    width: LVSystemInfo.isWin ? 68 : 56
+                    width: LVSystemInfo.isWin ? 58 : 56
 
                     Image {
                         id: slogo
@@ -2478,6 +2483,36 @@ Rectangle {
                                 clickCounts = 0;
                                 HomePageViewModel.openDebugDialog();
                             }
+                        }
+                    }
+                }
+                Rectangle {
+                    id: capTitleBtn
+                    visible: capTitleHook.showMainBtn
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 22
+                    width: Math.max(46, capTitleLbl.implicitWidth + 10)
+                    radius: 4
+                    border.width: 0
+                    color: maCapBtn.pressed ? Qt.rgba(1, 1, 1, 0.14) : (maCapBtn.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
+
+                    Text {
+                        id: capTitleLbl
+                        anchors.centerIn: parent
+                        text: capTitleHook.btnLabel
+                        color: maCapBtn.containsMouse ? capTitleHook.themeText : Qt.rgba(capTitleHook.txtCol.r, capTitleHook.txtCol.g, capTitleHook.txtCol.b, 0.78)
+                        font.pixelSize: 12
+                        font.weight: Font.Medium
+                    }
+
+                    MouseArea {
+                        id: maCapBtn
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            capTitleHook.captifyClicks = capTitleHook.captifyClicks + 1
+                            try { LVWindowManager.showGlobalSettingsWindow("navigation_bar") } catch (e) {}
                         }
                     }
                 }
@@ -3127,36 +3162,6 @@ Rectangle {
                                         titleBarMenu.addAction(exitMenu);
                                     }
                             }
-                        }
-                    }
-                }
-                Rectangle {
-                    id: capTitleBtn
-                    visible: capTitleHook.showMainBtn
-                    anchors.verticalCenter: parent.verticalCenter
-                    height: 22
-                    width: Math.max(46, capTitleLbl.implicitWidth + 10)
-                    radius: 4
-                    border.width: 0
-                    color: maCapBtn.pressed ? Qt.rgba(1, 1, 1, 0.14) : (maCapBtn.containsMouse ? Qt.rgba(1, 1, 1, 0.08) : "transparent")
-
-                    Text {
-                        id: capTitleLbl
-                        anchors.centerIn: parent
-                        text: capTitleHook.btnLabel
-                        color: maCapBtn.containsMouse ? capTitleHook.themeText : Qt.rgba(capTitleHook.txtCol.r, capTitleHook.txtCol.g, capTitleHook.txtCol.b, 0.78)
-                        font.pixelSize: 12
-                        font.weight: Font.Medium
-                    }
-
-                    MouseArea {
-                        id: maCapBtn
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            capTitleHook.captifyClicks = capTitleHook.captifyClicks + 1
-                            try { LVWindowManager.showGlobalSettingsWindow("navigation_bar") } catch (e) {}
                         }
                     }
                 }

@@ -2,8 +2,8 @@ const plugin = {
   id: "oled_enhancer",
   name: "OLED Pure Black Panels",
   version: "1.2.0",
-  author: "Captify Community",
-  description: "Deepens all CapCut dark panels and backgrounds to true OLED black.",
+  author: "zlopiq",
+  description: "Makes dark panels pure black.",
   onLoad: function(api) {
     api.mapColors({
       "#070709": "#000000",

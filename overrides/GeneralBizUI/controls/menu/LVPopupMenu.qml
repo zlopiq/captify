@@ -47,12 +47,14 @@ LVMenu {
         enabled: actionEnabled || (menuItem.modelData?.menuAllowDisabledClick ?? false)
         checked: menuItem.modelData?.checked ?? false
 
-        vipIdentifier: menuItem.modelData?.vipIdentifier ?? ""
+        readonly property bool capP4f: (typeof captifyState !== "undefined" && captifyState) ? !!captifyState.p4fVisuals : false
+
+        vipIdentifier: capP4f ? "" : (menuItem.modelData?.vipIdentifier ?? "")
         amount: menuItem.modelData?.vipAmount ?? 1
-        onlyShowVipIcon: menuItem.modelData?.menuOnlyShowVipIcon ?? false
-        showVipIconForCredits: menuItem.modelData?.menuShowVipIconForCredits ?? false
-        isVIP: menuItem.modelData?.showVipIcon ?? false
-        isLimitFree: menuItem.modelData?.isLimitFree ?? false
+        onlyShowVipIcon: capP4f ? false : (menuItem.modelData?.menuOnlyShowVipIcon ?? false)
+        showVipIconForCredits: capP4f ? false : (menuItem.modelData?.menuShowVipIconForCredits ?? false)
+        isVIP: capP4f ? false : (menuItem.modelData?.showVipIcon ?? false)
+        isLimitFree: capP4f ? false : (menuItem.modelData?.isLimitFree ?? false)
         isShowLimitCount: menuItem.modelData?.isShowLimitCount
         remainingCount: menuItem.modelData?.remainingCount
         customTailText: menuItem.modelData?.customTailText
@@ -76,10 +78,24 @@ LVMenu {
         }
     }
 
+    function captifySyncMenuTheme() {
+        try {
+            if (visible && typeof captifyState !== "undefined" && captifyState && captifyState.themeEnabled && captifyState.themeSurface && captifyState.themeSurface.length > 0) {
+                if (root.background && root.background.color !== undefined) {
+                    root.background.color = captifyState.themeSurface
+                }
+            }
+        } catch (e) {}
+    }
+
     onVisibleChanged: {
         appContext.updatePopupList(this, visible);
+        if (visible) {
+            captifySyncMenuTheme()
+        }
     }
     onAboutToShow: {
+        captifySyncMenuTheme()
         if (isShowed) {
             return;
         }

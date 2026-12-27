@@ -12,7 +12,7 @@ use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -344,12 +344,11 @@ const IDC_HAND: *const u16 = 32649 as *const u16;
 const IDC_ARROW: *const u16 = 32512 as *const u16;
 const ERROR_ALREADY_EXISTS: DWORD = 183;
 const CREATE_NO_WINDOW: DWORD = 0x08000000;
-const DETACHED_PROCESS: DWORD = 0x00000008;
 const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.14";
+const VERSION: &str = "1.2.15";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -391,7 +390,7 @@ fn default_downloads_dir() -> String {
 impl Default for MinimalCfg {
     fn default() -> Self {
         let mut ep = HashMap::new();
-        ep.insert("compoundclipexporter".into(), true);
+        ep.insert("p4f".into(), true);
         ep.insert("hide_update_popup".into(), true);
         ep.insert("oled_enhancer".into(), false);
         ep.insert("quick_backup".into(), true);
@@ -549,14 +548,45 @@ fn resolve_install_dir() -> PathBuf {
     PathBuf::from(r"E:\Captify")
 }
 
+fn migrate_cfg_p4f(cfg: &mut MinimalCfg) -> bool {
+    let mut changed = false;
+    if let Some(old_val) = cfg.enabled_plugins.remove("compoundclipexporter") {
+        cfg.enabled_plugins.entry("p4f".into()).or_insert(old_val);
+        changed = true;
+    }
+    if !cfg.enabled_plugins.contains_key("p4f") {
+        cfg.enabled_plugins.insert("p4f".into(), true);
+        changed = true;
+    }
+    changed
+}
+
 fn ensure_config_file(base_dir: &Path) -> bool {
     let cfg_p = base_dir.join("config.json");
-    let ok = fs::read_to_string(&cfg_p)
+    if let Some(mut cfg) = fs::read_to_string(&cfg_p)
         .ok()
         .and_then(|s| serde_json::from_str::<MinimalCfg>(&s).ok())
-        .is_some();
-    if ok {
+    {
+        if migrate_cfg_p4f(&mut cfg) {
+            if let Ok(s) = serde_json::to_string_pretty(&cfg) {
+                return fs::write(&cfg_p, s).is_ok();
+            }
+        }
         return false;
+    }
+    if let Some(la) = env::var_os("LOCALAPPDATA") {
+        let la_cfg = PathBuf::from(la).join("Captify").join("config.json");
+        if la_cfg != cfg_p {
+            if let Some(mut cfg) = fs::read_to_string(&la_cfg)
+                .ok()
+                .and_then(|s| serde_json::from_str::<MinimalCfg>(&s).ok())
+            {
+                let _ = migrate_cfg_p4f(&mut cfg);
+                if let Ok(s) = serde_json::to_string_pretty(&cfg) {
+                    return fs::write(&cfg_p, s).is_ok();
+                }
+            }
+        }
     }
     if let Ok(s) = serde_json::to_string_pretty(&MinimalCfg::default()) {
         return fs::write(&cfg_p, s).is_ok();
@@ -604,7 +634,12 @@ fn extract_embedded_bundle(base_dir: &Path, force_all: bool) -> Result<usize, St
         pos += data_len;
 
         let dst = base_dir.join(rel_path);
-        if !force_all && overwrite == 0 && dst.is_file() {
+        let is_legacy_plugin = rel_path.starts_with(r"plugins\")
+            && rel_path.ends_with(".js")
+            && fs::read_to_string(&dst)
+                .map(|t| t.contains("Captify Core") || t.contains("Captify Community"))
+                .unwrap_or(false);
+        if !force_all && overwrite == 0 && dst.is_file() && !is_legacy_plugin {
             continue;
         }
         if dst.is_file() {
@@ -645,6 +680,11 @@ fn extract_embedded_bundle(base_dir: &Path, force_all: bool) -> Result<usize, St
         if old_p.is_file() && new_p.is_file() {
             let _ = fs::remove_file(&old_p);
         }
+    }
+    let old_cce_js = base_dir.join("plugins").join("compoundclipexporter.js");
+    let new_p4f_js = base_dir.join("plugins").join("p4f.js");
+    if old_cce_js.is_file() && new_p4f_js.is_file() {
+        let _ = fs::remove_file(&old_cce_js);
     }
 
     if let Ok(cur_exe) = env::current_exe() {
@@ -1190,19 +1230,15 @@ fn remove_install_dir(dir: &Path, self_inside: bool) -> bool {
                 let _ = fs::remove_dir_all(&p);
             }
         }
-        let cfg = dir.join("config.json");
-        if cfg.is_file() {
-            let _ = fs::remove_file(&cfg);
-        }
         return false;
     }
-    for sub in ["runtime", "overrides", "themes", "plugins", "backups", "caption_templates"] {
+    for sub in ["runtime", "overrides", "backups"] {
         let p = dir.join(sub);
         if p.is_dir() {
             let _ = fs::remove_dir_all(&p);
         }
     }
-    for nm in ["config.json", "Captify.old.exe", "Captify.new.exe"] {
+    for nm in ["Captify.old.exe", "Captify.new.exe"] {
         let p = dir.join(nm);
         if p.is_file() {
             let _ = fs::remove_file(&p);
@@ -1210,14 +1246,17 @@ fn remove_install_dir(dir: &Path, self_inside: bool) -> bool {
     }
     if self_inside {
         let exe = dir.join("Captify.exe");
-        let cmdline = format!(
-            "ping 127.0.0.1 -n 3 >nul & del /f /q \"{}\" & rd \"{}\"",
-            exe.display(),
-            dir.display()
+        let exe_esc = exe.display().to_string().replace('\'', "''");
+        let ps = format!(
+            "Start-Sleep -Milliseconds 800; Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue",
+            exe_esc
         );
-        let _ = Command::new("cmd.exe")
-            .args(["/C", &cmdline])
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+        let _ = Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn();
         true
     } else {
@@ -2608,18 +2647,29 @@ mod tests {
         fs::write(norm.join("Captify.exe"), "bin").unwrap();
         fs::write(norm.join("Captify.old.exe"), "old").unwrap();
         assert!(!remove_install_dir(&norm, false));
-        assert!(!norm.exists());
+        assert!(norm.join("themes").join("x.txt").is_file());
+        assert!(norm.join("plugins").join("x.txt").is_file());
+        assert!(norm.join("caption_templates").join("x.txt").is_file());
+        assert!(norm.join("config.json").is_file());
+        assert!(!norm.join("runtime").exists());
+        assert!(!norm.join("overrides").exists());
+        assert!(!norm.join("backups").exists());
+        assert!(!norm.join("Captify.exe").exists());
+        assert!(!norm.join("Captify.old.exe").exists());
 
         let shared = root.join("shared_dir");
         fs::create_dir_all(shared.join("themes")).unwrap();
+        fs::create_dir_all(shared.join("runtime")).unwrap();
         fs::write(shared.join("themes").join("a.css"), "").unwrap();
+        fs::write(shared.join("runtime").join("r.txt"), "").unwrap();
         fs::write(shared.join("config.json"), "{}").unwrap();
         fs::write(shared.join("Captify.exe"), "bin").unwrap();
         fs::write(shared.join("keep.txt"), "user").unwrap();
         assert!(!remove_install_dir(&shared, false));
         assert!(shared.join("keep.txt").is_file());
-        assert!(!shared.join("themes").exists());
-        assert!(!shared.join("config.json").exists());
+        assert!(shared.join("themes").join("a.css").is_file());
+        assert!(shared.join("config.json").is_file());
+        assert!(!shared.join("runtime").exists());
         assert!(!shared.join("Captify.exe").exists());
 
         let dev = root.join("dev_repo");
@@ -2633,8 +2683,22 @@ mod tests {
         assert!(!remove_install_dir(&dev, false));
         assert!(dev.join("source").join("Cargo.toml").is_file());
         assert!(dev.join("themes").join("a.css").is_file());
+        assert!(dev.join("config.json").is_file());
         assert!(!dev.join("runtime").exists());
-        assert!(!dev.join("config.json").exists());
+
+        let mig = root.join("mig_dir");
+        fs::create_dir_all(&mig).unwrap();
+        fs::write(
+            mig.join("config.json"),
+            r#"{"active_theme":"nord_frost","enabled_plugins":{"compoundclipexporter":false}}"#,
+        )
+        .unwrap();
+        assert!(ensure_config_file(&mig));
+        let mig_cfg: MinimalCfg =
+            serde_json::from_str(&fs::read_to_string(mig.join("config.json")).unwrap()).unwrap();
+        assert_eq!(mig_cfg.active_theme, "nord_frost");
+        assert_eq!(mig_cfg.enabled_plugins.get("p4f"), Some(&false));
+        assert!(!mig_cfg.enabled_plugins.contains_key("compoundclipexporter"));
 
         let empty_dir = root.join("empty_pick");
         fs::create_dir_all(&empty_dir).unwrap();

@@ -47,10 +47,11 @@ Item {
     property string updateVer: ""
     property string accentHex: "#a855f7"
     property string btnLabel: "Captify"
-    property string cceLabel: "CCE Export"
+    property string cceLabel: "P4F Export"
     property bool cceBusy: false
     property bool showMainBtn: true
     property bool showCceBtn: true
+    property bool p4fVisuals: true
     property int pendingCmdSeq: 0
     property string pendingCmdName: ""
     property string lastCmdResult: ""
@@ -336,8 +337,8 @@ import QtQuick
 Item {
     id: captifyRoot
     objectName: "CaptifyNativeBar"
-    x: 82
-    y: 12
+    x: 74
+    y: 18
     width: rowBar.implicitWidth
     height: 22
     z: 99999
@@ -348,10 +349,11 @@ Item {
     property string updateVer: ""
     property string accentHex: "#a855f7"
     property string btnLabel: "Captify"
-    property string cceLabel: "CCE Export"
+    property string cceLabel: "P4F Export"
     property bool cceBusy: false
     property bool showMainBtn: true
     property bool showCceBtn: false
+    property bool p4fVisuals: true
     property int pendingCmdSeq: 0
     property string pendingCmdName: ""
     property string lastCmdResult: "home"
@@ -372,11 +374,14 @@ Item {
     property string themeSurface: "#121218"
     property string themeCard: "#1b1b24"
     property string themeAccent: "#a855f7"
+    property string themeText: "#f1f1f4"
     property int themeRev: 0
     property var bannerOverlays: []
     property var savedGrads: []
     property var savedCols: []
     property var forcedBgItems: []
+    property var proBadges: []
+    property var p4fHidden: []
     property var bgRect: null
     property int bannerCheckDone: 0
     property string homeThemeStatus: "init"
@@ -532,6 +537,83 @@ Item {
         return null
     }
 
+    function alignToLogo(logoImg, logoTxt) {
+        var root = captifyRoot.parent
+        if (!root) return
+        var ref = (logoTxt && logoTxt.visible) ? logoTxt : logoImg
+        if (!ref || !ref.mapToItem) return
+        try {
+            var pt = ref.mapToItem(root, 0, 0)
+            var rw = (logoTxt && logoTxt.visible && logoTxt.implicitWidth > 0) ? logoTxt.implicitWidth : ref.width
+            var rh = (logoTxt && logoTxt.visible && logoTxt.height > 0) ? logoTxt.height : ref.height
+            if (pt && rw > 10 && pt.x >= 0 && pt.x < 200 && pt.y >= 0 && pt.y < 100) {
+                captifyRoot.x = Math.round(pt.x + rw + 6)
+                captifyRoot.y = Math.round(pt.y + (rh - captifyRoot.height) / 2)
+            }
+        } catch (ea) {}
+    }
+
+    function applyHomeP4f(card) {
+        if (!card) return
+        var hList = p4fHidden.slice()
+        var bList = proBadges.slice()
+        var q = [card]
+        var seen = 0
+        while (q.length > 0 && seen < 120) {
+            var c = q.pop()
+            if (!c || c === captifyRoot) continue
+            if (c.objectName === "CaptifyProBadge" || c.objectName === "CaptifyNativeBar") continue
+            seen++
+            var cn = ("" + c).split("(")[0]
+            if (cn.indexOf("HomeUserSubscribeView") >= 0) {
+                if (!findSaved(hList, c)) {
+                    hList.push({ obj: c })
+                }
+                c.visible = !captifyRoot.p4fVisuals
+            } else if (cn.indexOf("QQuickText") >= 0 && c.parent && c.visible && c.text && c.text.length > 0) {
+                var tl = ("" + c.text).toLowerCase().trim()
+                if (tl !== "sign in" && tl !== "log in" && tl !== "click to log in" && tl !== "join pro" && tl !== "pro" && tl !== "personal" && tl.indexOf("capcut") !== 0 && tl.indexOf("id:") !== 0) {
+                    try {
+                        var rel = c.mapToItem ? c.mapToItem(card, 0, 0) : { x: 0, y: 99 }
+                        if (rel && rel.x >= 32 && rel.y >= 0 && rel.y <= 26) {
+                            var rec = null
+                            for (var bi = 0; bi < bList.length; bi++) {
+                                if (bList[bi].obj === c) {
+                                    rec = bList[bi]
+                                    break
+                                }
+                            }
+                            if (!rec) {
+                                var bqml = "import QtQuick\nRectangle { objectName: \"CaptifyProBadge\"; width: pr.implicitWidth + 8; height: 14; radius: 3; color: \"#2F3036\"; z: 20; Row { id: pr; anchors.centerIn: parent; spacing: 2; Text { text: \"\u25c6\"; color: \"#A58AFF\"; font.pixelSize: 7; anchors.verticalCenter: parent.verticalCenter } Text { text: \"Pro\"; color: \"#A58AFF\"; font.pixelSize: 9; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter } } }"
+                                var badge = Qt.createQmlObject(bqml, c.parent, "captifyHomeProBadge")
+                                if (badge) {
+                                    rec = { obj: c, badge: badge }
+                                    bList.push(rec)
+                                }
+                            }
+                            if (rec && rec.badge) {
+                                rec.badge.visible = captifyRoot.p4fVisuals
+                                try {
+                                    if (c.anchors) c.anchors.rightMargin = captifyRoot.p4fVisuals ? 38 : 0
+                                } catch (ea1) {}
+                                var bw = rec.badge.width || 32
+                                var maxW = c.parent.width || 120
+                                rec.badge.x = Math.min(Math.round(c.implicitWidth) + 5, Math.max(0, Math.round(maxW - bw)))
+                                rec.badge.y = Math.round((c.parent.height - rec.badge.height) / 2)
+                            }
+                        }
+                    } catch (ep) {}
+                }
+            }
+            try {
+                var ck = c.children
+                for (var ci = 0; ck && ci < ck.length; ci++) q.push(ck[ci])
+            } catch (ec) {}
+        }
+        p4fHidden = hList
+        proBadges = bList
+    }
+
     function applyHomeTheme() {
         ensureSolidBg()
         var root = captifyRoot.parent
@@ -547,29 +629,34 @@ Item {
         var errMsg = ""
         while (stack.length > 0 && seenCount < 6500) {
             var it = stack.pop()
-            if (!it || it === captifyRoot || it.objectName === "CaptifyNativeBar") continue
+            if (!it || it === captifyRoot || it.objectName === "CaptifyNativeBar" || it.objectName === "CaptifyProBadge") continue
             seenCount++
+            var itStrAll = ("" + it).split("(")[0]
+            if (itStrAll.indexOf("HomeCCUserInfo") >= 0 || itStrAll.indexOf("HomeUserInfo") >= 0) {
+                applyHomeP4f(it)
+            }
             if (it.source !== undefined) {
                 var src = "" + it.source
                 if (src.indexOf("start_project_background") >= 0) {
                     ensureBannerOverlay(it)
                     banHits++
                 } else if (src.indexOf("homepage_logo") >= 0 && it.parent) {
-                    var foundLogo = false
+                    var logoOv = null
                     for (var li = 0; li < bannerOverlays.length; li++) {
                         if (bannerOverlays[li].img === it) {
-                            bannerOverlays[li].ov.visible = themeEnabled
-                            bannerOverlays[li].ov.color = "#f4f4f5"
+                            logoOv = bannerOverlays[li].ov
+                            logoOv.visible = themeEnabled
+                            logoOv.color = "#f4f4f5"
                             it.visible = !themeEnabled
-                            foundLogo = true
                             break
                         }
                     }
-                    if (!foundLogo && themeEnabled) {
+                    if (!logoOv && themeEnabled) {
                         try {
                             var lqml = "import QtQuick\nText { objectName: \"CaptifyNativeBar\"; anchors.verticalCenter: parent.verticalCenter; anchors.left: parent.left; text: \"CapCut\"; color: \"#f4f4f5\"; font.pixelSize: 14; font.weight: Font.Bold; z: 99 }"
                             var lov = Qt.createQmlObject(lqml, it.parent, "captifyLogoTint")
                             if (lov) {
+                                logoOv = lov
                                 it.visible = false
                                 var la = bannerOverlays.slice()
                                 la.push({ img: it, ov: lov })
@@ -577,6 +664,7 @@ Item {
                             }
                         } catch (el) {}
                     }
+                    alignToLogo(it, logoOv)
                 }
             }
             if (!isBadEffect(it) && themeEnabled) {
@@ -704,6 +792,8 @@ Item {
 
     Component.onCompleted: {
         ensureSolidBg()
+        themeDelay.restart()
+        themeLate.restart()
     }
 
     Component.onDestruction: {
@@ -712,11 +802,13 @@ Item {
         savedGrads = []
         savedCols = []
         forcedBgItems = []
+        proBadges = []
+        p4fHidden = []
     }
 
     Timer {
         id: themeDelay
-        interval: 250
+        interval: 50
         repeat: false
         onTriggered: captifyRoot.applyHomeTheme()
     }
@@ -727,6 +819,8 @@ Item {
         repeat: false
         onTriggered: captifyRoot.applyHomeTheme()
     }
+
+    onP4fVisualsChanged: themeDelay.restart()
 
     onThemeRevChanged: {
         themeDelay.restart()
@@ -826,6 +920,9 @@ Item {
             },
             setExportInterceptor: function(enabled) {
                 captifyRoot.pushBridge({ op: "set_cce_enabled", enabled: !!enabled })
+            },
+            setP4fVisuals: function(enabled) {
+                captifyRoot.pushBridge({ op: "set_p4f_visuals", enabled: !!enabled })
             }
         }
     }
@@ -1340,6 +1437,16 @@ struct QtApi {
 
 unsafe impl Send for QtApi {}
 
+#[derive(Default)]
+struct WinThemeCache {
+    orig_colors: HashMap<(usize, i32), String>,
+    written_props: HashSet<(usize, i32)>,
+    applied_sig: HashMap<usize, u64>,
+    css_hidden: HashSet<usize>,
+    css_opacity: HashSet<usize>,
+    p4f_hidden: HashSet<usize>,
+}
+
 struct LvColorSlot {
     ptr: usize,
     orig_raw: QColorRaw,
@@ -1420,7 +1527,7 @@ impl Default for CceJob {
             before_files: HashMap::new(),
             cand_file: None,
             worker_done: Arc::new(Mutex::new(None)),
-            label: "CCE Export".into(),
+            label: "P4F Export".into(),
             did_compound: false,
             custom_title: String::new(),
             export_format: String::new(),
@@ -1442,6 +1549,7 @@ struct RuntimeState {
     lv_slots: Vec<LvColorSlot>,
     lv_themed: usize,
     lv_applied_rgb: HashSet<String>,
+    theme_rgb_to_orig: HashMap<String, String>,
     cfg_sig: u64,
     cfg: CaptifyCfg,
     theme: ThemeData,
@@ -1450,10 +1558,9 @@ struct RuntimeState {
     js_extra_colors: HashMap<String, String>,
     js_hide_classes: Vec<String>,
     js_cce_enabled: Option<bool>,
+    js_p4f_visuals: Option<bool>,
     js_effects_dirty: bool,
     last_plugin_bundle_sig: u64,
-    css_hidden_items: HashSet<usize>,
-    css_opacity_items: HashSet<usize>,
     update_available_ver: String,
     update_slot: Arc<Mutex<Option<String>>>,
     update_check_started: bool,
@@ -1462,13 +1569,13 @@ struct RuntimeState {
     tpl_rev: u64,
     bound_hook_ptr: usize,
     bound_hook_engines: HashSet<usize>,
+    bound_state_ptr: usize,
+    bound_state_engines: HashSet<usize>,
     last_tpl_dir_sig: u64,
     meta_color_props: HashMap<usize, Vec<(i32, bool)>>,
-    orig_colors: HashMap<(usize, i32), String>,
-    written_props: HashSet<(usize, i32)>,
+    win_caches: HashMap<usize, WinThemeCache>,
     orig_win_color: HashMap<usize, (QColorRaw, i32)>,
     applied_opacity: HashMap<usize, i32>,
-    applied_sig: HashMap<usize, u64>,
     theme_rev: u64,
     data_rev: u64,
     settings_status: String,
@@ -1795,7 +1902,7 @@ fn compute_dir_sig(base: &Path) -> u64 {
 
 fn default_cfg() -> CaptifyCfg {
     let mut ep = HashMap::new();
-    ep.insert("compoundclipexporter".into(), true);
+    ep.insert("p4f".into(), true);
     ep.insert("hide_update_popup".into(), true);
     ep.insert("oled_enhancer".into(), false);
     ep.insert("quick_backup".into(), true);
@@ -2247,7 +2354,7 @@ fn load_all_plugins(base: &Path) -> Vec<PluginManifest> {
         }
     }
     let mut out: Vec<PluginManifest> = map.into_values().collect();
-    out.sort_by(|a, b| (b.id == "compoundclipexporter").cmp(&(a.id == "compoundclipexporter")).then(a.name.cmp(&b.name)));
+    out.sort_by(|a, b| (b.id == "p4f").cmp(&(a.id == "p4f")).then(a.name.cmp(&b.name)));
     out
 }
 
@@ -2278,7 +2385,7 @@ fn rebuild_active_effects(st: &mut RuntimeState) {
 fn rebuild_plugin_bundle(st: &mut RuntimeState) {
     let mut load_arr = Vec::new();
     for mf in load_all_plugins(&st.base_dir) {
-        let enabled = st.cfg.enabled_plugins.get(&mf.id).copied().unwrap_or(mf.id == "compoundclipexporter");
+        let enabled = st.cfg.enabled_plugins.get(&mf.id).copied().unwrap_or(mf.id == "p4f");
         if enabled && mf.has_js_load && !mf.js_code.is_empty() {
             load_arr.push(serde_json::json!({ "id": mf.id, "sig": mf.js_sig, "code": mf.js_code }));
         }
@@ -2307,8 +2414,11 @@ fn reload_config(st: &mut RuntimeState) -> bool {
         .ok()
         .and_then(|s| serde_json::from_str::<CaptifyCfg>(&s).ok())
         .unwrap_or_else(default_cfg);
-    if !st.cfg.enabled_plugins.contains_key("compoundclipexporter") {
-        st.cfg.enabled_plugins.insert("compoundclipexporter".into(), true);
+    if let Some(old_val) = st.cfg.enabled_plugins.remove("compoundclipexporter") {
+        st.cfg.enabled_plugins.entry("p4f".into()).or_insert(old_val);
+    }
+    if !st.cfg.enabled_plugins.contains_key("p4f") {
+        st.cfg.enabled_plugins.insert("p4f".into(), true);
     }
     if st.cfg.window_opacity < 50 || st.cfg.window_opacity > 100 {
         st.cfg.window_opacity = 100;
@@ -2349,7 +2459,7 @@ fn build_themes_json(base: &Path) -> String {
 fn build_plugins_json(base: &Path, cfg: &CaptifyCfg) -> String {
     let mut out = Vec::new();
     for mf in load_all_plugins(base) {
-        let enabled = cfg.enabled_plugins.get(&mf.id).copied().unwrap_or(mf.id == "compoundclipexporter");
+        let enabled = cfg.enabled_plugins.get(&mf.id).copied().unwrap_or(mf.id == "p4f");
         out.push(PluginUiRow {
             id: mf.id,
             name: mf.name,
@@ -2542,6 +2652,36 @@ unsafe fn apply_lv_colors(api: &QtApi, st: &mut RuntimeState) {
         && st.cfg.accent_override.is_empty()
         && st.extra_colors.is_empty();
 
+    if !no_theme {
+        if !st.theme.bg.is_empty() {
+            if let Some((r, g, b, _)) = parse_hex_rgb(&safe_opaque_hex(&st.theme.bg)) {
+                st.theme_rgb_to_orig
+                    .entry(format!("#{:02x}{:02x}{:02x}", r, g, b))
+                    .or_insert_with(|| "#141416".into());
+            }
+        }
+        if !st.theme.surface.is_empty() {
+            if let Some((r, g, b, _)) = parse_hex_rgb(&safe_opaque_hex(&st.theme.surface)) {
+                st.theme_rgb_to_orig
+                    .entry(format!("#{:02x}{:02x}{:02x}", r, g, b))
+                    .or_insert_with(|| "#242428".into());
+            }
+        }
+        if !st.theme.card.is_empty() {
+            if let Some((r, g, b, _)) = parse_hex_rgb(&safe_opaque_hex(&st.theme.card)) {
+                st.theme_rgb_to_orig
+                    .entry(format!("#{:02x}{:02x}{:02x}", r, g, b))
+                    .or_insert_with(|| "#3a3a40".into());
+            }
+        }
+        let acc = effective_accent(st).to_string();
+        if let Some((r, g, b, _)) = parse_hex_rgb(&safe_opaque_hex(&acc)) {
+            st.theme_rgb_to_orig
+                .entry(format!("#{:02x}{:02x}{:02x}", r, g, b))
+                .or_insert_with(|| "#00c1cd".into());
+        }
+    }
+
     for i in 0..st.lv_slots.len() {
         let ptr = st.lv_slots[i].ptr as *mut QColorRaw;
         if no_theme {
@@ -2553,7 +2693,12 @@ unsafe fn apply_lv_colors(api: &QtApi, st: &mut RuntimeState) {
         if let Some(mapped) = map_item_color(&orig_hex, is_txt, "", st) {
             let safe = safe_opaque_hex(&mapped);
             if let Some((r, g, b, _)) = parse_hex_rgb(&safe) {
-                st.lv_applied_rgb.insert(format!("#{:02x}{:02x}{:02x}", r, g, b));
+                let rgb_k = format!("#{:02x}{:02x}{:02x}", r, g, b);
+                st.lv_applied_rgb.insert(rgb_k.clone());
+                if let Some((or, og, ob, _)) = parse_hex_rgb(&orig_hex) {
+                    let orig_rgb = format!("#{:02x}{:02x}{:02x}", or, og, ob);
+                    st.theme_rgb_to_orig.entry(rgb_k).or_insert(orig_rgb);
+                }
             }
             *ptr = make_qcolor(api, &safe);
             themed_cnt += 1;
@@ -2679,6 +2824,23 @@ fn map_item_color(orig: &str, is_text_prop: bool, cls: &str, st: &RuntimeState) 
         return Some(with_alpha(&safe_opaque_hex(&st.theme.card), &alpha));
     }
     None
+}
+
+fn is_p4f_pro_ui(icls: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "VipIcon",
+        "VipFeatureIcon",
+        "PanelSettingsGroupVipFeatureIcon",
+        "AdVipIconTag",
+        "VipExportBanner",
+        "VipFeatureBanner",
+        "SubscribeCardView",
+        "HomeUserSubscribeView",
+        "MainTitleSubscribeView",
+        "CCProButton",
+        "VipButton",
+    ];
+    PREFIXES.iter().any(|p| icls.starts_with(p))
 }
 
 fn is_effect_class(cls: &str) -> bool {
@@ -3391,6 +3553,7 @@ fn exec_js_bridge_ops(st: &mut RuntimeState, json_s: &str) {
                 st.js_extra_colors.clear();
                 st.js_hide_classes.clear();
                 st.js_cce_enabled = Some(false);
+                st.js_p4f_visuals = Some(false);
                 st.js_effects_dirty = true;
             }
             "log" => {
@@ -3440,6 +3603,14 @@ fn exec_js_bridge_ops(st: &mut RuntimeState, json_s: &str) {
                     st.js_cce_enabled = Some(en);
                     st.data_rev = st.data_rev.wrapping_add(1);
                     cce_log(&st.base_dir, &format!("JS: set_cce_enabled={}", en));
+                }
+            }
+            "set_p4f_visuals" => {
+                if let Some(en) = item.get("enabled").and_then(|v| v.as_bool()) {
+                    st.js_p4f_visuals = Some(en);
+                    st.theme_rev = st.theme_rev.wrapping_add(1);
+                    st.data_rev = st.data_rev.wrapping_add(1);
+                    cce_log(&st.base_dir, &format!("JS: set_p4f_visuals={}", en));
                 }
             }
             "open_folder" => {
@@ -3639,13 +3810,19 @@ fn handle_settings_action(st: &mut RuntimeState, action: &str) {
         st.cfg_sig = 0;
         st.settings_status = format!("Applied theme: {}", tid);
     } else if let Some(pid) = action.strip_prefix("toggle_plugin:") {
-        let def_on = pid == "compoundclipexporter";
+        let def_on = pid == "p4f";
         let cur = st.cfg.enabled_plugins.get(pid).copied().unwrap_or(def_on);
-        st.cfg.enabled_plugins.insert(pid.to_string(), !cur);
+        let next_on = !cur;
+        st.cfg.enabled_plugins.insert(pid.to_string(), next_on);
+        if pid == "p4f" {
+            st.js_cce_enabled = Some(next_on);
+            st.js_p4f_visuals = Some(next_on);
+            st.theme_rev = st.theme_rev.wrapping_add(1);
+        }
         save_cfg(&base, &st.cfg);
         st.cfg_sig = compute_dir_sig(&base);
         rebuild_plugin_bundle(st);
-        st.settings_status = format!("{} {}", pid, if !cur { "enabled" } else { "disabled" });
+        st.settings_status = format!("{} {}", pid, if next_on { "enabled" } else { "disabled" });
     } else if let Some(pid) = action.strip_prefix("run_plugin:") {
         if let Some(mf) = load_all_plugins(&base).into_iter().find(|p| p.id == pid) {
             if mf.has_js_run && !mf.js_code.is_empty() {
@@ -3692,7 +3869,7 @@ fn handle_settings_action(st: &mut RuntimeState, action: &str) {
         spawn_folder_browser(cur, slot, 0);
     } else if action == "cce_auto_export" {
         let _ = fs::write(base.join("runtime").join("cce_trigger.txt"), "1");
-        st.settings_status = "Triggered CompoundClipExporter inside Editor".into();
+        st.settings_status = "Triggered P4F inside Editor".into();
     } else if action == "decrypt_existing" {
         if let Some((p_name, p_dir)) = find_newest_compound_project() {
             let fps_num = st.cfg.decrypt_default_fps.parse::<u32>().unwrap_or(60);
@@ -3866,7 +4043,7 @@ unsafe fn step_cce_machine(api: &QtApi, st: &mut RuntimeState) {
                 cce_log(&base, "CCE timeout waiting for pre-processed compound clip");
                 st.cce.phase = CcePhase::DoneFlash;
                 st.cce.step_at = Instant::now();
-                st.cce.label = "CCE Timeout".into();
+                st.cce.label = "P4F Timeout".into();
                 return;
             }
             let cur_map = snapshot_combination_mp4s(&st.cce.project_dir);
@@ -3979,7 +4156,7 @@ unsafe fn step_cce_machine(api: &QtApi, st: &mut RuntimeState) {
                         cce_log(&base, &format!("CCE export ERR: {}", e));
                         st.cce.phase = CcePhase::DoneFlash;
                         st.cce.step_at = Instant::now();
-                        st.cce.label = "CCE Error".into();
+                        st.cce.label = "P4F Error".into();
                     }
                 }
             }
@@ -4002,7 +4179,7 @@ unsafe fn step_cce_machine(api: &QtApi, st: &mut RuntimeState) {
         CcePhase::DoneFlash => {
             if st.cce.step_at.elapsed().as_secs() >= 4 {
                 st.cce.phase = CcePhase::Idle;
-                st.cce.label = "CCE Export".into();
+                st.cce.label = "P4F Export".into();
             }
         }
         CcePhase::Idle => {}
@@ -4049,7 +4226,7 @@ unsafe fn start_cce_pipeline(
 ) {
     if st.cce.phase != CcePhase::Idle {
         st.cce.phase = CcePhase::Idle;
-        st.cce.label = "CCE Export".into();
+        st.cce.label = "P4F Export".into();
         return;
     }
     let proj = match detect_active_project_dir(title) {
@@ -4073,7 +4250,7 @@ unsafe fn start_cce_pipeline(
             before_files: snap,
             cand_file: None,
             worker_done: Arc::new(Mutex::new(None)),
-            label: "Starting CCE...".into(),
+            label: "Starting P4F...".into(),
             did_compound: false,
             custom_title: opts.custom_title,
             export_format: opts.export_format,
@@ -4177,8 +4354,14 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
     let lv_was_inited = st.lv_inited;
     init_lv_colors(api, &mut st);
     let lv_just_inited = !lv_was_inited && st.lv_inited;
+    if lv_just_inited {
+        st.theme_rev = st.theme_rev.wrapping_add(1);
+    }
     let cfg_changed = reload_config(&mut st);
     let need_lv_apply = cfg_changed || lv_just_inited;
+    if need_lv_apply {
+        apply_lv_colors(api, &mut st);
+    }
 
     let mut has_export_win = st.injected_bars.values().any(|b| b.is_export);
     let mut has_settings_win = st.injected_bars.values().any(|b| b.is_settings);
@@ -4231,7 +4414,24 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
     let eff_acc = effective_accent(&st).to_string();
     let cce_enabled = st
         .js_cce_enabled
-        .unwrap_or_else(|| st.cfg.enabled_plugins.get("compoundclipexporter").copied().unwrap_or(true));
+        .unwrap_or_else(|| {
+            st.cfg
+                .enabled_plugins
+                .get("p4f")
+                .or_else(|| st.cfg.enabled_plugins.get("compoundclipexporter"))
+                .copied()
+                .unwrap_or(true)
+        });
+    let p4f_visuals = st
+        .js_p4f_visuals
+        .unwrap_or_else(|| {
+            st.cfg
+                .enabled_plugins
+                .get("p4f")
+                .or_else(|| st.cfg.enabled_plugins.get("compoundclipexporter"))
+                .copied()
+                .unwrap_or(true)
+        });
     let cce_busy = st.cce.phase != CcePhase::Idle;
     let show_main_btn = st.cfg.show_titlebar_button;
     let attach_set_btn = st.cfg.attach_settings_button;
@@ -4279,6 +4479,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
             });
 
             let is_home = cname.contains("HomePage");
+            let is_personal = cname.contains("PersonalPage") || title.eq_ignore_ascii_case("Creator Center");
             let is_settings = cname.contains("Setting") || title.eq_ignore_ascii_case("Settings");
             let is_export = cname.contains("ExportWindow")
                 || title.eq_ignore_ascii_case("Export")
@@ -4302,7 +4503,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                 || cname.contains("Drop")
                 || cname.contains("Combo")
                 || cname.contains("Overlay");
-            let is_editor = !is_settings && !is_home && !is_export && !is_popup_like && !title.is_empty();
+            let is_editor = !is_settings && !is_home && !is_personal && !is_export && !is_popup_like && !title.is_empty();
 
             if is_export {
                 has_export_win = true;
@@ -4356,7 +4557,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
             if root.is_null() {
                 continue;
             }
-            if is_home || is_editor || is_settings || is_export {
+            if is_home || is_editor || is_settings || is_export || is_personal {
                 let ek = ensure_url_interceptor(api, &mut st, w, root);
                 if ek != 0 {
                     live_engines.insert(ek);
@@ -4376,11 +4577,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
             }).unwrap_or(false);
             if stale_bar {
                 st.injected_bars.remove(&wkey);
-                st.orig_colors.clear();
-                st.written_props.clear();
-                st.applied_sig.clear();
-                st.css_hidden_items.clear();
-                st.css_opacity_items.clear();
+                st.win_caches.remove(&wkey);
                 if st.pending_js_wait.as_ref().map(|(tk, _, _)| *tk == wkey).unwrap_or(false) {
                     st.pending_js_wait = None;
                 }
@@ -4431,6 +4628,8 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                     set_prop_bool(api, b_obj, b"cceBusy\0", cce_busy);
                     set_prop_bool(api, b_obj, b"showMainBtn\0", show_main_btn);
                     set_prop_bool(api, b_obj, b"showCceBtn\0", cce_enabled && bar.is_editor && cce_busy);
+                    set_prop_bool(api, b_obj, b"p4fVisuals\0", p4f_visuals);
+                    set_prop_bool(api, b_obj, b"themeEnabled\0", th_enabled);
                     if bar.is_editor {
                         set_prop_bool(api, b_obj, b"cceEnabled\0", cce_enabled);
                         set_prop_str(api, b_obj, b"themeBg\0", &th_bg);
@@ -4491,13 +4690,13 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                                 pending_tpl_reqs.push((title.clone(), tjson));
                             }
                         }
-                    } else if bar.last_theme_rev != cur_rev {
+                    } else if bar.last_theme_rev != cur_rev || need_lv_apply {
                         bar.last_theme_rev = cur_rev;
-                        set_prop_bool(api, b_obj, b"themeEnabled\0", th_enabled);
                         set_prop_str(api, b_obj, b"themeBg\0", &th_bg);
                         set_prop_str(api, b_obj, b"themeSurface\0", &th_surf);
                         set_prop_str(api, b_obj, b"themeCard\0", &th_card);
                         set_prop_str(api, b_obj, b"themeAccent\0", &eff_acc);
+                        set_prop_str(api, b_obj, b"themeText\0", if st.theme.text.is_empty() { "#f1f1f4" } else { st.theme.text.as_str() });
                         set_prop_int(api, b_obj, b"themeRev\0", cur_rev as i32);
                     }
                     if !bar.is_editor {
@@ -4522,14 +4721,19 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                 st.injected_bars.insert(wkey, bar);
             }
 
+            let is_new_win = !st.prev_alive_wins.contains(&wkey);
             let do_tree_walk = need_lv_apply
                 || newly_injected
+                || is_new_win
+                || is_popup_like
                 || (!has_settings_win && !has_export_win && st.ticks % 2 == 0)
                 || (st.ticks % 10 == 0);
             if !do_tree_walk {
                 continue;
             }
 
+            let mut wcache = st.win_caches.remove(&wkey).unwrap_or_default();
+            let mut wrote_any_in_win = false;
             let mut stack = vec![root];
             while let Some(obj) = stack.pop() {
                 if scanned_cnt >= 35000 {
@@ -4543,7 +4747,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                 let mut onm_q = QStringRaw { d: null_mut(), ptr: null(), size: 0 };
                 (api.fn_onm)(obj, &mut onm_q);
                 let onm_s = qstr_take(api, &mut onm_q);
-                if onm_s == "CaptifyNativeBar" || onm_s == "CaptifySettingsPane" || onm_s == "CaptifyExportHook" || onm_s == "CaptifyTitleHook" || onm_s == "CaptifyExportMenu" || onm_s == "CaptifyExportDialog" {
+                if onm_s.starts_with("Captify") {
                     continue;
                 }
 
@@ -4555,6 +4759,14 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                 } else {
                     String::new()
                 };
+                if is_quick_item {
+                    if p4f_visuals && is_p4f_pro_ui(&icls) {
+                        set_prop_bool(api, obj, b"visible\0", false);
+                        wcache.p4f_hidden.insert(ptr_key);
+                    } else if !p4f_visuals && wcache.p4f_hidden.remove(&ptr_key) {
+                        set_prop_bool(api, obj, b"visible\0", true);
+                    }
+                }
                 let icls_low = icls.to_lowercase();
                 let onm_low = onm_s.to_lowercase();
                 let mut rule_bg: Option<String> = None;
@@ -4577,29 +4789,30 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                     }
                 }
                 let skip_color_write = is_effect_class(&icls);
-                let rev_stale = st.applied_sig.get(&ptr_key).copied() != Some(cur_rev);
+                let rev_stale = wcache.applied_sig.get(&ptr_key).copied() != Some(cur_rev);
                 let needs_apply = !skip_color_write && rev_stale;
                 if is_quick_item {
                     if rule_hide {
                         set_prop_bool(api, obj, b"visible\0", false);
-                        st.css_hidden_items.insert(ptr_key);
-                    } else if rev_stale && st.css_hidden_items.remove(&ptr_key) {
+                        wcache.css_hidden.insert(ptr_key);
+                    } else if rev_stale && wcache.css_hidden.remove(&ptr_key) {
                         set_prop_bool(api, obj, b"visible\0", true);
                     }
                     if let Some(op) = rule_op {
                         set_prop_f64(api, obj, b"opacity\0", op);
-                        st.css_opacity_items.insert(ptr_key);
-                    } else if rev_stale && st.css_opacity_items.remove(&ptr_key) {
+                        wcache.css_opacity.insert(ptr_key);
+                    } else if rev_stale && wcache.css_opacity.remove(&ptr_key) {
                         set_prop_f64(api, obj, b"opacity\0", 1.0);
                     }
                 }
                 if needs_apply && !imo.is_null() {
+                    let mut wrote_prop = false;
                     let cprops = get_color_props_for_meta(api, imo, &mut st.meta_color_props);
                     for (pidx, is_txt) in cprops {
                         let key = (ptr_key, pidx);
                         let mut mp = QMetaPropertyRaw { data: [0u8; 64] };
                         (api.fn_meta_prop)(imo, &mut mp, pidx);
-                        let orig_col = if let Some(saved) = st.orig_colors.get(&key) {
+                        let orig_col = if let Some(saved) = wcache.orig_colors.get(&key) {
                             saved.clone()
                         } else {
                             let mut vcol = QVariantRaw { data: [0u8; 32] };
@@ -4611,16 +4824,18 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                             if !s.starts_with('#') {
                                 continue;
                             }
-                            if let Some((r, g, b, _)) = parse_hex_rgb(&s) {
+                            let stored = if let Some((r, g, b, alpha)) = parse_hex_rgb(&s) {
                                 let rgb_k = format!("#{:02x}{:02x}{:02x}", r, g, b);
-                                if st.lv_applied_rgb.contains(&rgb_k) {
-                                    continue;
+                                if let Some(canon) = st.theme_rgb_to_orig.get(&rgb_k) {
+                                    with_alpha(canon, &alpha)
+                                } else {
+                                    s
                                 }
                             } else {
                                 continue;
-                            }
-                            st.orig_colors.insert(key, s.clone());
-                            s
+                            };
+                            wcache.orig_colors.insert(key, stored.clone());
+                            stored
                         };
                         let rule_override = if is_txt {
                             rule_col.as_ref().or(rule_bg.as_ref())
@@ -4635,10 +4850,10 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                         let write_hex = match target_opt {
                             Some(ref mapped) => {
                                 st.total_themed += 1;
-                                st.written_props.insert(key);
+                                wcache.written_props.insert(key);
                                 Some(mapped.as_str())
                             }
-                            None if st.written_props.remove(&key) => Some(orig_col.as_str()),
+                            None if wcache.written_props.remove(&key) => Some(orig_col.as_str()),
                             None => None,
                         };
                         if let Some(hx) = write_hex {
@@ -4648,13 +4863,15 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                                 (api.fn_qcol_tovar)(&qcol, &mut var);
                                 (api.fn_mp_write)(&mp, obj, &var);
                                 (api.fn_var_drop)(&mut var);
+                                wrote_prop = true;
+                                wrote_any_in_win = true;
                             }
                         }
                     }
-                    if is_quick_item && need_lv_apply {
+                    if is_quick_item && (wrote_prop || need_lv_apply) {
                         (api.fn_item_update)(obj);
                     }
-                    st.applied_sig.insert(ptr_key, cur_rev);
+                    wcache.applied_sig.insert(ptr_key, cur_rev);
                 }
 
                 if is_quick_item {
@@ -4683,21 +4900,21 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                 }
             }
 
-            if need_lv_apply {
+            if wcache.orig_colors.len() > 60000 {
+                wcache.orig_colors.clear();
+                wcache.written_props.clear();
+                wcache.applied_sig.clear();
+            }
+            st.win_caches.insert(wkey, wcache);
+
+            if need_lv_apply || is_new_win || wrote_any_in_win {
                 (api.fn_win_update)(w);
             }
         }
     }
     drop_qlist(api, &mut wlist);
 
-    let closed_any = st.prev_alive_wins.iter().any(|k| !alive_wins.contains(k));
-    if closed_any {
-        st.orig_colors.clear();
-        st.written_props.clear();
-        st.applied_sig.clear();
-        st.css_hidden_items.clear();
-        st.css_opacity_items.clear();
-    }
+    st.win_caches.retain(|k, _| alive_wins.contains(k));
     st.injected_bars.retain(|k, _| alive_wins.contains(k));
     st.orig_win_color.retain(|k, _| alive_wins.contains(k));
     st.applied_opacity.retain(|k, _| alive_wins.contains(k));
@@ -4731,6 +4948,35 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
         st.bound_hook_ptr = 0;
         st.bound_hook_engines.clear();
     }
+
+    st.bound_state_engines.retain(|e| live_engines.contains(e));
+    let state_ptr = if ed_hook_ptr != 0 {
+        ed_hook_ptr
+    } else {
+        st.injected_bars
+            .values()
+            .find(|b| !b.is_settings && !b.is_export)
+            .map(|b| b.item_ptr)
+            .unwrap_or(0)
+    };
+    let need_state_rebind = state_ptr != st.bound_state_ptr
+        || (state_ptr != 0 && live_engines.iter().any(|e| !st.bound_state_engines.contains(e)));
+    if need_state_rebind && !live_engines.is_empty() {
+        let mut bound = HashSet::new();
+        for &ek in &live_engines {
+            if set_engine_ctx_obj(api, ek as *mut c_void, "captifyState", state_ptr as *mut c_void) {
+                if state_ptr != 0 {
+                    bound.insert(ek);
+                }
+            }
+        }
+        st.bound_state_ptr = state_ptr;
+        st.bound_state_engines = bound;
+    } else if state_ptr == 0 && st.bound_state_ptr != 0 {
+        st.bound_state_ptr = 0;
+        st.bound_state_engines.clear();
+    }
+
     if st.ticks % 10 == 0 {
         let tsig = caption_tpl::templates_dir_sig(&st.base_dir);
         if tsig != st.last_tpl_dir_sig {
@@ -4738,10 +4984,6 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
             st.tpl_list_json = caption_tpl::list_templates_json(&st.base_dir);
             st.tpl_rev = st.tpl_rev.wrapping_add(1);
         }
-    }
-
-    if need_lv_apply {
-        apply_lv_colors(api, &mut st);
     }
 
     if let Some((pid, code)) = st.pending_js_run.take() {
@@ -4948,12 +5190,6 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
         SetTimer(hwnd, id, 120, Some(on_tick));
     }
 
-    if st.orig_colors.len() > 80000 {
-        st.orig_colors.clear();
-        st.written_props.clear();
-        st.applied_sig.clear();
-    }
-
     if main_hwnd != 0 || settings_hwnd != 0 || scanned_cnt > 0 {
         let now_s = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         if now_s != st.last_state_write || cfg_changed {
@@ -4998,6 +5234,7 @@ pub extern "C" fn qt_plugin_instance() -> *mut c_void {
         lv_slots: Vec::new(),
         lv_themed: 0,
         lv_applied_rgb: HashSet::new(),
+        theme_rgb_to_orig: HashMap::new(),
         cfg_sig: 0,
         cfg: CaptifyCfg::default(),
         theme: ThemeData::default(),
@@ -5006,10 +5243,9 @@ pub extern "C" fn qt_plugin_instance() -> *mut c_void {
         js_extra_colors: HashMap::new(),
         js_hide_classes: Vec::new(),
         js_cce_enabled: None,
+        js_p4f_visuals: None,
         js_effects_dirty: false,
         last_plugin_bundle_sig: 0,
-        css_hidden_items: HashSet::new(),
-        css_opacity_items: HashSet::new(),
         update_available_ver: String::new(),
         update_slot: Arc::new(Mutex::new(None)),
         update_check_started: false,
@@ -5018,13 +5254,13 @@ pub extern "C" fn qt_plugin_instance() -> *mut c_void {
         tpl_rev: 1,
         bound_hook_ptr: 0,
         bound_hook_engines: HashSet::new(),
+        bound_state_ptr: 0,
+        bound_state_engines: HashSet::new(),
         last_tpl_dir_sig: initial_tpl_sig,
         meta_color_props: HashMap::new(),
-        orig_colors: HashMap::new(),
-        written_props: HashSet::new(),
+        win_caches: HashMap::new(),
         orig_win_color: HashMap::new(),
         applied_opacity: HashMap::new(),
-        applied_sig: HashMap::new(),
         theme_rev: 1,
         data_rev: 1,
         settings_status: "Ready".into(),

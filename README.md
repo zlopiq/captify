@@ -1,22 +1,17 @@
 # Captify
 
-Open-source custom theme (`.css`) and plugin (`.js`) loader for CapCut Desktop on Windows. Built in Rust with a native Direct2D installer/launcher and a Qt6 generic plugin runtime.
+Simple custom theme and plugin loader for CapCut Desktop on Windows. Drop in `.css` themes and `.js` plugins, tweak stuff right inside `Settings -> Captify`, and launch CapCut normally.
 
-## Features
+## What it does
 
-- **Real `.css` themes** with `:root` variables, `var(--...)` resolution, role selectors (`Window`, `Panel`, `Card`, `Accent`), exact color swaps (`[color="#121212"]`), `#objectName` rules, and Qt/QML class selectors.
-- **Executable `.js` plugins** running inside CapCut's Qt6 QML JS engine with `onLoad(api)`, `onUnload(api)`, and `onRun(api)` lifecycle hooks.
-- **Native integration** inside CapCut's `Settings -> Captify` tab with separate `Themes` and `Plugins` sub-tabs.
-- **Bundled themes**: Default, Catppuccin Mocha, Crimson OLED, Emerald Matrix, Midnight Purple, Nord Frost, OLED Black Purple.
-- **Bundled plugins**: `compoundclipexporter.js`, `hide_update_popup.js`, `oled_enhancer.js`, `open_drafts.js`, `quick_backup.js`.
-- **Single-file Windows loader** (`Captify.exe`) with install, launch, update, and repair actions.
+- **Themes (`.css`)** — real CSS rules with `:root` variables, `var(--...)`, color swaps like `[color="#121212"]`, `#objectName`, and Qt class selectors.
+- **Plugins (`.js`)** — actual JavaScript running inside CapCut's QML engine (`onLoad`, `onUnload`, `onRun`).
+- **One exe** — `Captify.exe` handles install, launch, repair, and updates automatically. When a new release goes up, CapCut lets you know and clicking **Update** grabs the latest `Captify.exe`.
+- Comes with 7 themes (Catppuccin Mocha, Crimson OLED, Emerald Matrix, Midnight Purple, Nord Frost, OLED Black Purple, Default) and 5 plugins (`compoundclipexporter`, `hide_update_popup`, `oled_enhancer`, `open_drafts`, `quick_backup`).
 
-## Building from Source
+## Build it yourself
 
-Requirements:
-- Windows 10/11 (x64)
-- Rust toolchain (`x86_64-pc-windows-msvc`)
-- Windows 10/11 SDK (`rc.exe` is used automatically to embed PE version info, icon, and manifest)
+You need Windows 10/11 (x64), Rust (`x86_64-pc-windows-msvc`), and the Windows SDK (`rc.exe` gets picked up automatically).
 
 ```powershell
 cd source
@@ -27,20 +22,14 @@ cargo build --release --bin Captify
 copy target\release\Captify.exe ..\Captify.exe -Force
 ```
 
-Every GitHub Release built via Actions also publishes `SHA256SUMS.txt` so you can verify downloaded binaries against the exact public workflow run:
+## Themes (`.css`)
 
-```powershell
-Get-FileHash .\Captify.exe -Algorithm SHA256
-```
-
-## Custom Themes (`.css`)
-
-Drop a `.css` file into `themes/` and click **Reload** in `Settings -> Captify -> Themes`.
+Put a `.css` file in `themes/` and hit **Reload** in `Settings -> Captify -> Themes`.
 
 ```css
 :root {
   --name: "My Theme";
-  --author: "You";
+  --author: "you";
   --bg: #0f1117;
   --surface: #161a24;
   --card: #1f2533;
@@ -64,59 +53,37 @@ Card, Input, Button {
 PrimaryButton, ExportButton, Accent {
   background-color: var(--accent);
 }
-
-[color="#121212"] {
-  color: #000000;
-}
 ```
 
-## Custom Plugins (`.js`)
+## Plugins (`.js`)
 
-Drop a `.js` file into `plugins/` and click **Reload** in `Settings -> Captify -> Plugins`.
+Put a `.js` file in `plugins/` and hit **Reload** in `Settings -> Captify -> Plugins`.
 
 ```js
 const plugin = {
   id: "my_plugin",
   name: "My Plugin",
   version: "1.0.0",
-  author: "You",
-  description: "Logs the active CapCut project name.",
+  author: "you",
+  description: "Logs the active project name.",
   onLoad: function(api) {
-    api.log("Loaded my_plugin")
+    api.log("loaded")
   },
   onUnload: function(api) {
-    api.log("Unloaded my_plugin")
+    api.log("unloaded")
   },
   onRun: function(api) {
     var name = api.project && api.project.name ? api.project.name : "none"
-    api.log("Active project: " + name)
+    api.log("project: " + name)
   }
 }
 ```
 
-Available `api` members:
-- `api.root`, `api.window`
-- `api.paths` (`base`, `drafts`, `exports`, `backups`, `themes`, `plugins`, `decryptExe`)
-- `api.project` (`name`, `dir`, `durationSec`)
-- `api.find(matcher)` (class/objectName substring, `#objectName`, or predicate function)
-- `api.cmd(name)` (invokes CapCut commands in the Editor)
-- `api.log(msg)`
-- `api.hideClass(className)`
-- `api.mapColor(fromHex, toHex)`, `api.mapColors(obj)`
-- `api.openFolder(path)`, `api.mkdir(path)`, `api.exec(program, args)`
-- `api.triggerCce(opts)`, `api.setExportInterceptor(enabled)`
+`api` gives you `root`, `window`, `paths`, `project`, `find(matcher)`, `cmd(name)`, `log(msg)`, `hideClass(name)`, `mapColor(from, to)`, `mapColors(obj)`, `openFolder(path)`, `mkdir(path)`, `exec(prog, args)`, `triggerCce(opts)`, and `setExportInterceptor(enabled)`.
 
-## Antivirus / VirusTotal False Positives
+## Why VirusTotal might flag it
 
-Unsigned open-source UI loaders for desktop apps frequently trigger generic heuristic detections on VirusTotal. Captify does **not** use obfuscation, packing evasion, or anti-analysis techniques. See [SECURITY.md](SECURITY.md) for a full explanation of why heuristics trigger, how to audit the source, and how to submit false-positive reports to vendors.
-
-## Repository Layout
-
-- `source/` — Rust source for `captify.dll` (Qt6 plugin runtime) and `Captify.exe` (Direct2D loader), plus PE assets (`assets/`)
-- `overrides/` — QML overrides loaded via `QQmlAbstractUrlInterceptor`
-- `themes/` — Built-in `.css` themes
-- `plugins/` — Built-in `.js` plugins
-- `.github/workflows/` — Reproducible CI and Release build workflows
+`Captify.exe` isn't code-signed and it loads a Qt plugin into CapCut, so some AV scanners throw generic heuristic warnings. Everything it runs is right here in this repo with no obfuscation. See [SECURITY.md](SECURITY.md) if you want the full breakdown or false-positive submission links.
 
 ## License
 

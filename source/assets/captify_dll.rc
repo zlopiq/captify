@@ -11,11 +11,11 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "CompanyName", "Captify Open Source Contributors\0"
-      VALUE "FileDescription", "Captify Qt6 Plugin Runtime for CapCut\0"
+      VALUE "CompanyName", "Captify\0"
+      VALUE "FileDescription", "Captify Qt6 plugin for CapCut\0"
       VALUE "FileVersion", "1.2.0.0\0"
       VALUE "InternalName", "captify\0"
-      VALUE "LegalCopyright", "MIT License - Captify Contributors\0"
+      VALUE "LegalCopyright", "MIT License\0"
       VALUE "OriginalFilename", "captify.dll\0"
       VALUE "ProductName", "Captify\0"
       VALUE "ProductVersion", "1.2.0\0"

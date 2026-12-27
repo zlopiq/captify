@@ -95,6 +95,8 @@ Rectangle {
 
         property int captifyClicks: 0
         property int cceClicks: 0
+        property int updateClicks: 0
+        property string updateVer: ""
         property string btnLabel: "Captify"
         property string cceLabel: "CCE Export"
         property bool cceBusy: false
@@ -2950,6 +2952,34 @@ Rectangle {
                             capTitleHook.captifyClicks = capTitleHook.captifyClicks + 1
                             try { LVWindowManager.showGlobalSettingsWindow("navigation_bar") } catch (e) {}
                         }
+                    }
+                }
+
+                Rectangle {
+                    id: capUpdatePill
+                    visible: capTitleHook.updateVer.length > 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 20
+                    width: Math.max(70, capUpdLbl.implicitWidth + 14)
+                    radius: 4
+                    border.width: 0
+                    color: maUpdBtn.pressed ? Qt.darker(capTitleHook.accCol, 1.15) : (maUpdBtn.containsMouse ? Qt.lighter(capTitleHook.accCol, 1.08) : capTitleHook.accCol)
+
+                    Text {
+                        id: capUpdLbl
+                        anchors.centerIn: parent
+                        text: "Update " + capTitleHook.updateVer
+                        color: capTitleHook.accInk
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+
+                    MouseArea {
+                        id: maUpdBtn
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: capTitleHook.updateClicks = capTitleHook.updateClicks + 1
                     }
                 }
 

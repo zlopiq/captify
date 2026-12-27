@@ -1,5 +1,7 @@
 #![windows_subsystem = "windows"]
 
+mod updater;
+
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -243,6 +245,7 @@ extern "system" {
     fn GetCursorPos(pt: *mut POINT) -> BOOL;
     fn GetSystemMetrics(idx: i32) -> i32;
     fn DestroyWindow(hwnd: HWND) -> BOOL;
+    fn PostMessageW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> BOOL;
 }
 
 #[link(name = "kernel32")]
@@ -275,6 +278,7 @@ const WM_MOUSEMOVE: UINT = 0x0200;
 const WM_LBUTTONDOWN: UINT = 0x0201;
 const WM_LBUTTONUP: UINT = 0x0202;
 const WM_MOUSELEAVE: UINT = 0x02A3;
+const WM_APP_REFRESH: UINT = 0x8001;
 const VK_ESCAPE: usize = 0x1B;
 
 const TME_LEAVE: DWORD = 0x00000002;
@@ -796,8 +800,53 @@ fn is_shortcut_installed(base_dir: &Path) -> bool {
         .any(|(lnk, _, _)| lnk_points_to_captify(lnk))
 }
 
+fn clean_stale_exes(base_dir: &Path) {
+    let old_p = base_dir.join("Captify.old.exe");
+    if old_p.is_file() {
+        let _ = fs::remove_file(&old_p);
+    }
+    let new_p = base_dir.join("Captify.new.exe");
+    if new_p.is_file() {
+        let _ = fs::remove_file(&new_p);
+    }
+}
+
+fn fetch_and_apply_latest_exe(base_dir: &Path) -> Result<Option<String>, String> {
+    clean_stale_exes(base_dir);
+    let rel = updater::fetch_latest_release()?;
+    if !updater::is_newer_version(&rel.tag, updater::CAPTIFY_VERSION) {
+        return Ok(None);
+    }
+    let exe_url = rel
+        .exe_url
+        .ok_or_else(|| format!("Release {} has no Captify.exe asset", rel.tag))?;
+    let new_exe = base_dir.join("Captify.new.exe");
+    let dst_exe = base_dir.join("Captify.exe");
+    let old_exe = base_dir.join("Captify.old.exe");
+    updater::download_exe(&exe_url, &new_exe)?;
+    if dst_exe.is_file() {
+        let _ = fs::remove_file(&old_exe);
+        fs::rename(&dst_exe, &old_exe)
+            .map_err(|e| format!("Could not swap Captify.exe: {}", e))?;
+    }
+    if let Err(e) = fs::rename(&new_exe, &dst_exe) {
+        if old_exe.is_file() {
+            let _ = fs::rename(&old_exe, &dst_exe);
+        }
+        return Err(format!("Could not install new Captify.exe: {}", e));
+    }
+    let _ = Command::new(&dst_exe)
+        .args(["--extract", &base_dir.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    Ok(Some(rel.tag))
+}
+
 fn install_to_shortcut(base_dir: &Path) -> Result<String, String> {
-    extract_embedded_bundle(base_dir, false)?;
+    let fetched_tag = fetch_and_apply_latest_exe(base_dir).ok().flatten();
+    if fetched_tag.is_none() {
+        extract_embedded_bundle(base_dir, false)?;
+    }
     if let Some(ver) = detect_latest_capcut() {
         let _ = sync_plugin_qt_version(base_dir, ver.qt_major, ver.qt_minor);
     }
@@ -835,7 +884,11 @@ fn install_to_shortcut(base_dir: &Path) -> Result<String, String> {
         }
     }
     if updated > 0 {
-        Ok("Installed. Open CapCut normally.".into())
+        if let Some(tag) = fetched_tag {
+            Ok(format!("Installed latest ({}). Open CapCut normally.", tag))
+        } else {
+            Ok("Installed. Open CapCut normally.".into())
+        }
     } else {
         Err("Failed to update CapCut shortcuts".into())
     }
@@ -869,13 +922,42 @@ fn uninstall_from_shortcut(base_dir: &Path) -> Result<String, String> {
 }
 
 fn run_update(base_dir: &Path) -> Result<String, String> {
-    let synced = extract_embedded_bundle(base_dir, false)?;
-    let ver = detect_latest_capcut().ok_or("No CapCut installation found")?;
-    let changed = sync_plugin_qt_version(base_dir, ver.qt_major, ver.qt_minor)?;
-    if changed || synced > 0 {
-        Ok(format!("Updated for CapCut {} ({}).", ver.ver_str, ver.qt_str))
+    let remote = fetch_and_apply_latest_exe(base_dir);
+    let mut synced = 0usize;
+    let mut remote_tag = None;
+    let mut offline_note = false;
+    match remote {
+        Ok(Some(tag)) => {
+            remote_tag = Some(tag);
+        }
+        Ok(None) => {
+            synced = extract_embedded_bundle(base_dir, false)?;
+        }
+        Err(_) => {
+            offline_note = true;
+            synced = extract_embedded_bundle(base_dir, false)?;
+        }
+    }
+    let ver = detect_latest_capcut();
+    let changed = if let Some(ref v) = ver {
+        sync_plugin_qt_version(base_dir, v.qt_major, v.qt_minor)?
     } else {
-        Ok(format!("Up to date for CapCut {} ({}).", ver.ver_str, ver.qt_str))
+        false
+    };
+    if let Some(tag) = remote_tag {
+        Ok(format!("Updated to {} from GitHub.", tag))
+    } else if offline_note {
+        match ver {
+            Some(v) => Ok(format!("Offline — synced for CapCut {}.", v.ver_str)),
+            None => Ok("Offline — kept local files.".into()),
+        }
+    } else if changed || synced > 0 {
+        match ver {
+            Some(v) => Ok(format!("Up to date (v{}), synced for {}.", updater::CAPTIFY_VERSION, v.ver_str)),
+            None => Ok(format!("Up to date (v{}).", updater::CAPTIFY_VERSION)),
+        }
+    } else {
+        Ok(format!("Up to date (v{}).", updater::CAPTIFY_VERSION))
     }
 }
 
@@ -1472,18 +1554,41 @@ fn handle_click(id: i32) {
         unsafe { InvalidateRect(hwnd, null(), 0); }
         return;
     }
+    if id == 11 || id == 12 {
+        let (hwnd, bd) = {
+            let mut st = app().lock().unwrap();
+            st.status_ok = 0;
+            st.status_msg = if id == 11 {
+                "Checking latest release & installing...".into()
+            } else {
+                "Checking GitHub for updates...".into()
+            };
+            (st.hwnd, st.base_dir.clone())
+        };
+        unsafe { InvalidateRect(hwnd, null(), 0); }
+        std::thread::spawn(move || {
+            let res = if id == 11 {
+                install_to_shortcut(&bd)
+            } else {
+                run_update(&bd)
+            };
+            if let Some(m) = STATE.get() {
+                if let Ok(mut st) = m.lock() {
+                    match res {
+                        Ok(msg) => { st.status_ok = 1; st.status_msg = msg; }
+                        Err(e) => { st.status_ok = -1; st.status_msg = e; }
+                    }
+                    refresh_status(&mut st);
+                }
+            }
+            unsafe { PostMessageW(hwnd, WM_APP_REFRESH, 0, 0); }
+        });
+        return;
+    }
     let hwnd = {
         let mut st = app().lock().unwrap();
         let bd = st.base_dir.clone();
         match id {
-            11 => match install_to_shortcut(&bd) {
-                Ok(m) => { st.status_ok = 1; st.status_msg = m; }
-                Err(e) => { st.status_ok = -1; st.status_msg = e; }
-            },
-            12 => match run_update(&bd) {
-                Ok(m) => { st.status_ok = 1; st.status_msg = m; }
-                Err(e) => { st.status_ok = -1; st.status_msg = e; }
-            },
             13 => match run_repair(&bd) {
                 Ok(m) => { st.status_ok = 1; st.status_msg = m; }
                 Err(e) => { st.status_ok = -1; st.status_msg = e; }
@@ -1618,6 +1723,10 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM
             InvalidateRect(hwnd, null(), 0);
             0
         }
+        WM_APP_REFRESH => {
+            InvalidateRect(hwnd, null(), 0);
+            0
+        }
         WM_LBUTTONUP => {
             let (was_drag, pid) = {
                 let mut st = app().lock().unwrap();
@@ -1675,6 +1784,8 @@ fn main() {
         }
     }
     let base_dir = resolve_install_dir();
+    clean_stale_exes(&base_dir);
+    let auto_update = args.iter().any(|a| a == "--update-gui");
     if args.iter().any(|a| a == "--launch") {
         let _ = launch_capcut(&base_dir);
         return;
@@ -1782,6 +1893,26 @@ fn main() {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
         InvalidateRect(hwnd, null(), 0);
+
+        if auto_update {
+            handle_click(12);
+        } else {
+            std::thread::spawn(move || {
+                if let Ok(rel) = updater::fetch_latest_release() {
+                    if updater::is_newer_version(&rel.tag, updater::CAPTIFY_VERSION) {
+                        if let Some(m) = STATE.get() {
+                            if let Ok(mut st) = m.lock() {
+                                if st.status_msg.is_empty() {
+                                    st.status_ok = 1;
+                                    st.status_msg = format!("Update available: {} — click Update", rel.tag);
+                                }
+                            }
+                        }
+                        PostMessageW(hwnd, WM_APP_REFRESH, 0, 0);
+                    }
+                }
+            });
+        }
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, 0, 0, 0) > 0 {

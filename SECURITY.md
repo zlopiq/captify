@@ -1,38 +1,32 @@
-# Security Policy & Antivirus Transparency
+# Security
 
-Captify is open-source software licensed under the MIT License. All release binaries built by GitHub Actions are compiled directly from this repository's public source code without obfuscation or evasion tricks.
+Captify is MIT-licensed and built straight from the source in this repo. There's no obfuscation, no anti-debug, and no hidden network stuff.
 
-## Why Antivirus Scanners May Flag `Captify.exe`
+## Why some scanners flag `Captify.exe`
 
-Heuristic and ML-based scanners sometimes flag unsigned loaders like Captify because of normal functionality required to mod a desktop Qt6 application:
+- It bundles the DLL, QML overrides, themes, and plugins inside a single exe and unpacks them into its folder.
+- `captify.dll` loads into CapCut as a Qt6 generic plugin, resolves Qt symbols, overrides a few QML files, recolors UI items, and runs your `.js` plugins.
+- Launching/repairing can restart `CapCut.exe` and update CapCut's shortcuts.
+- It isn't code-signed yet, so brand-new builds get stricter heuristic scores on VirusTotal.
 
-1. **Self-extracting resource bundle:** `Captify.exe` embeds a zlib-compressed bundle containing `captify.dll`, QML overrides, `.css` themes, and `.js` plugins, unpacking them to its install directory on launch.
-2. **Qt6 in-process plugin runtime:** CapCut loads `captify.dll` as a Qt generic plugin. The DLL resolves Qt6 symbols at runtime with `GetProcAddress`, installs a `QQmlAbstractUrlInterceptor` to load local QML overrides, walks the Qt/QML object tree to apply CSS rules and theme colors, and runs user-enabled `.js` plugins.
-3. **Process & window control:** Launching/repairing may restart `CapCut.exe`, create Desktop/Start Menu shortcuts, or send window messages (`PostMessageW`) for UI integration.
-4. **Unsigned binary with low prevalence:** Without a commercial Authenticode certificate or widespread download history, brand-new executables receive stricter ML scoring.
+## What it does NOT do
 
-## What Captify Does Not Do
+- Doesn't ask for admin rights (`asInvoker`).
+- Doesn't patch CapCut's exe or DLLs on disk.
+- Doesn't add startup/registry persistence or send telemetry.
+- Only talks to GitHub Releases (`api.github.com`) to check for updates and download the latest `Captify.exe` when you click Update.
 
-- Does not request Administrator elevation (`asInvoker` manifest).
-- Does not modify system files, registry autorun persistence, or CapCut binaries on disk.
-- Does not collect telemetry or make hidden network requests.
-- Does not contain obfuscation, anti-debugging, or AV bypass code.
+## Be careful with custom plugins
 
-## Only Run Plugins You Trust
+`.js` plugins can call `api.exec`, `api.mkdir`, and `api.openFolder`. Only drop plugins into `plugins/` if you trust who wrote them.
 
-Custom `.js` plugins in `plugins/` run inside CapCut and have access to bridge helpers including `api.exec`, `api.mkdir`, and `api.openFolder`. Only install `.js` plugins from sources you trust and have reviewed.
+## False positives
 
-## Reporting False Positives
-
-If an antivirus flags an official release built from this repo, verify its hash against `SHA256SUMS.txt` first, then submit the file as a false positive:
+If your AV flags a release from this repo, you can report it here:
 
 - Microsoft Defender: https://www.microsoft.com/en-us/wdsi/filesubmission
-- Google Safe Browsing / Chrome: https://safebrowsing.google.com/safebrowsing/report_error/
+- Google Safe Browsing: https://safebrowsing.google.com/safebrowsing/report_error/
 - Bitdefender: https://www.bitdefender.com/consumer/support/answer/29358/
 - Avast / AVG: https://www.avast.com/false-positive-file-form.php
 - Kaspersky: https://opentip.kaspersky.com/
 - ESET: https://support.eset.com/en/kb141-submit-a-virus-website-or-potential-false-positive-sample-to-the-eset-lab
-
-## Reporting Security Vulnerabilities
-
-Please open a private security advisory on GitHub rather than filing a public issue with exploit details.

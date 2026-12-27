@@ -290,6 +290,8 @@ LVModalDialog {
                     theme_surface: "",
                     theme_card: "",
                     theme_accent: "#00c1cd",
+                    update_available: "",
+                    captify_version: "1.2.0",
                     theme_text: ""
                 })
 
@@ -411,11 +413,57 @@ LVModalDialog {
                     }
                 }
 
+                Rectangle {
+                    id: updateBanner
+                    visible: !!(capSet.cfg.update_available && capSet.cfg.update_available.length > 0)
+                    x: 12
+                    y: 42
+                    width: parent.width - 24
+                    height: 30
+                    radius: 4
+                    border.width: 0
+                    color: capSet.bgActive
+
+                    Text {
+                        x: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "Captify " + (capSet.cfg.update_available || "") + " is out"
+                        color: capSet.txtPri
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
+                    }
+
+                    Rectangle {
+                        anchors.right: parent.right
+                        anchors.rightMargin: 6
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: 62
+                        height: 20
+                        radius: 4
+                        border.width: 0
+                        color: maUpdNow.containsMouse ? Qt.lighter(capSet.accCol, 1.08) : capSet.accCol
+                        Text {
+                            anchors.centerIn: parent
+                            text: "Update"
+                            color: capSet.accInk
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                        MouseArea {
+                            id: maUpdNow
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: capSet.sendAct("update_captify")
+                        }
+                    }
+                }
+
                 Item {
                     x: 12
-                    y: 44
+                    y: updateBanner.visible ? 78 : 44
                     width: parent.width - 24
-                    height: parent.height - 80
+                    height: parent.height - (updateBanner.visible ? 114 : 80)
 
                     Item {
                         anchors.fill: parent

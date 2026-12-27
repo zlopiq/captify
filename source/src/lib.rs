@@ -1,3 +1,5 @@
+mod updater;
+
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::env;
@@ -39,6 +41,8 @@ Item {
 
     property int captifyClicks: 0
     property int cceClicks: 0
+    property int updateClicks: 0
+    property string updateVer: ""
     property string accentHex: "#a855f7"
     property string btnLabel: "Captify"
     property string cceLabel: "CCE Export"
@@ -338,6 +342,8 @@ Item {
 
     property int captifyClicks: 0
     property int cceClicks: 0
+    property int updateClicks: 0
+    property string updateVer: ""
     property string accentHex: "#a855f7"
     property string btnLabel: "Captify"
     property string cceLabel: "CCE Export"
@@ -919,6 +925,30 @@ Item {
                 onClicked: captifyRoot.captifyClicks = captifyRoot.captifyClicks + 1
             }
         }
+        Rectangle {
+            visible: captifyRoot.updateVer.length > 0
+            width: Math.max(70, lblUpd.implicitWidth + 14)
+            height: 20
+            anchors.verticalCenter: parent.verticalCenter
+            radius: 4
+            border.width: 0
+            color: maUpd.pressed ? Qt.darker(captifyRoot.accentHex, 1.15) : (maUpd.containsMouse ? Qt.lighter(captifyRoot.accentHex, 1.08) : captifyRoot.accentHex)
+            Text {
+                id: lblUpd
+                anchors.centerIn: parent
+                text: "Update " + captifyRoot.updateVer
+                color: "#0b1213"
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+            }
+            MouseArea {
+                id: maUpd
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: captifyRoot.updateClicks = captifyRoot.updateClicks + 1
+            }
+        }
     }
 }
 "##;
@@ -1312,6 +1342,7 @@ struct InjectedBar {
     is_editor: bool,
     last_cap_clicks: i32,
     last_cce_clicks: i32,
+    last_update_clicks: i32,
     last_action_seq: i32,
     last_export_seq: i32,
     last_browse_seq: i32,
@@ -1407,6 +1438,9 @@ struct RuntimeState {
     last_plugin_bundle_sig: u64,
     css_hidden_items: HashSet<usize>,
     css_opacity_items: HashSet<usize>,
+    update_available_ver: String,
+    update_slot: Arc<Mutex<Option<String>>>,
+    update_check_started: bool,
     meta_color_props: HashMap<usize, Vec<(i32, bool)>>,
     orig_colors: HashMap<(usize, i32), String>,
     written_props: HashSet<(usize, i32)>,
@@ -2350,6 +2384,8 @@ fn build_cfg_json(st: &RuntimeState) -> String {
         o.insert("theme_card".into(), serde_json::Value::from(st.theme.card.as_str()));
         o.insert("theme_accent".into(), serde_json::Value::from(effective_accent(st)));
         o.insert("theme_text".into(), serde_json::Value::from(st.theme.text.as_str()));
+        o.insert("captify_version".into(), serde_json::Value::from(updater::CAPTIFY_VERSION));
+        o.insert("update_available".into(), serde_json::Value::from(st.update_available_ver.as_str()));
     }
     serde_json::to_string(&v).unwrap_or_else(|_| "{}".into())
 }
@@ -2791,6 +2827,7 @@ unsafe fn try_inject_native_bar(
                 is_editor: false,
                 last_cap_clicks: 0,
                 last_cce_clicks: 0,
+                last_update_clicks: 0,
                 last_action_seq: 0,
                 last_export_seq: 0,
                 last_browse_seq: 0,
@@ -2817,6 +2854,7 @@ unsafe fn try_inject_native_bar(
                 is_editor: false,
                 last_cap_clicks: 0,
                 last_cce_clicks: 0,
+                last_update_clicks: 0,
                 last_action_seq: 0,
                 last_export_seq: 0,
                 last_browse_seq: 0,
@@ -2843,6 +2881,7 @@ unsafe fn try_inject_native_bar(
                 is_editor: true,
                 last_cap_clicks: 0,
                 last_cce_clicks: 0,
+                last_update_clicks: 0,
                 last_action_seq: 0,
                 last_export_seq: 0,
                 last_browse_seq: 0,
@@ -2892,6 +2931,7 @@ unsafe fn try_inject_native_bar(
         is_editor,
         last_cap_clicks: 0,
         last_cce_clicks: 0,
+        last_update_clicks: 0,
         last_action_seq: 0,
         last_export_seq: 0,
         last_browse_seq: 0,
@@ -3419,6 +3459,14 @@ fn handle_settings_action(st: &mut RuntimeState, action: &str) {
     } else if action == "reload_all" {
         st.cfg_sig = 0;
         st.settings_status = "Reloaded themes & plugins".into();
+    } else if action == "update_captify" {
+        let exe = base.join("Captify.exe");
+        if exe.is_file() {
+            let _ = Command::new(&exe).arg("--update-gui").spawn();
+            st.settings_status = "Opening Captify updater...".into();
+        } else {
+            st.settings_status = "Captify.exe not found".into();
+        }
     } else if action == "browse_export_dir" {
         let cur = st.cfg.decrypt_out_dir.clone();
         let slot = st.bg_result.clone();
@@ -3872,6 +3920,26 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
         st.cache_mb = mb;
         st.data_rev = st.data_rev.wrapping_add(1);
     }
+    if !st.update_check_started && st.ticks >= 4 {
+        st.update_check_started = true;
+        let slot = st.update_slot.clone();
+        thread::spawn(move || {
+            if let Ok(rel) = updater::fetch_latest_release() {
+                if updater::is_newer_version(&rel.tag, updater::CAPTIFY_VERSION) {
+                    if let Ok(mut g) = slot.lock() {
+                        *g = Some(rel.tag);
+                    }
+                }
+            }
+        });
+    }
+    let upd_done = st.update_slot.lock().ok().and_then(|mut g| g.take());
+    if let Some(tag) = upd_done {
+        cce_log(&st.base_dir, &format!("Update available: {}", tag));
+        st.update_available_ver = tag.clone();
+        st.settings_status = format!("Captify {} is available", tag);
+        st.data_rev = st.data_rev.wrapping_add(1);
+    }
 
     let api_ptr: *const QtApi = st.api.as_ref().unwrap();
     let api = &*api_ptr;
@@ -4097,6 +4165,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                     set_prop_str(api, b_obj, b"accentHex\0", &eff_acc);
                     set_prop_str(api, b_obj, b"btnLabel\0", &btn_lbl);
                     set_prop_str(api, b_obj, b"cceLabel\0", &cce_lbl);
+                    set_prop_str(api, b_obj, b"updateVer\0", &st.update_available_ver);
                     set_prop_bool(api, b_obj, b"cceBusy\0", cce_busy);
                     set_prop_bool(api, b_obj, b"showMainBtn\0", show_main_btn);
                     set_prop_bool(api, b_obj, b"showCceBtn\0", cce_enabled && bar.is_editor && cce_busy);
@@ -4167,6 +4236,11 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                     if ec > bar.last_cce_clicks {
                         bar.last_cce_clicks = ec;
                         clicked_cce = Some((wkey, wid, title.clone(), CceStartOpts::default()));
+                    }
+                    let uc = get_prop_int(api, b_obj, b"updateClicks\0");
+                    if uc > bar.last_update_clicks {
+                        bar.last_update_clicks = uc;
+                        pending_set_actions.push("update_captify".into());
                     }
                 }
                 st.injected_bars.insert(wkey, bar);
@@ -4609,6 +4683,9 @@ pub extern "C" fn qt_plugin_instance() -> *mut c_void {
         last_plugin_bundle_sig: 0,
         css_hidden_items: HashSet::new(),
         css_opacity_items: HashSet::new(),
+        update_available_ver: String::new(),
+        update_slot: Arc::new(Mutex::new(None)),
+        update_check_started: false,
         meta_color_props: HashMap::new(),
         orig_colors: HashMap::new(),
         written_props: HashSet::new(),

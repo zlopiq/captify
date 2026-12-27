@@ -6,7 +6,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 pub const GITHUB_REPO: &str = "zlopiq/captify";
-pub const CAPTIFY_VERSION: &str = "1.2.3";
+pub const CAPTIFY_VERSION: &str = "1.2.4";
 
 type HInternet = *mut c_void;
 
@@ -77,8 +77,10 @@ extern "system" {
 
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
 const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
+const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
 const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: u32 = 2;
 const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
+const WINHTTP_QUERY_LOCATION: u32 = 33;
 const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
 #[derive(Clone, Debug)]
@@ -155,6 +157,83 @@ fn parse_url(url: &str) -> Option<(bool, String, u16, String)> {
         return None;
     }
     Some((https, host.to_string(), port, path.to_string()))
+}
+
+fn fetch_redirect_location(url: &str) -> Result<String, String> {
+    let (https, host, port, path) = parse_url(url).ok_or("Invalid URL")?;
+    unsafe {
+        let agent = to_w(&format!("Captify/{}", CAPTIFY_VERSION));
+        let session = WinHttpOpen(agent.as_ptr(), 0, null(), null(), 0);
+        if session.is_null() {
+            return Err("Could not open HTTP session".into());
+        }
+        WinHttpSetTimeouts(session, 3000, 3000, 4000, 4000);
+        let host_w = to_w(&host);
+        let conn = WinHttpConnect(session, host_w.as_ptr(), port, 0);
+        if conn.is_null() {
+            WinHttpCloseHandle(session);
+            return Err("Connection failed".into());
+        }
+        let verb = to_w("HEAD");
+        let path_w = to_w(&path);
+        let flags = if https { WINHTTP_FLAG_SECURE } else { 0 };
+        let req = WinHttpOpenRequest(conn, verb.as_ptr(), path_w.as_ptr(), null(), null(), null(), flags);
+        if req.is_null() {
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            return Err("Request open failed".into());
+        }
+        let no_redir = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+        WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &no_redir as *const u32 as *const c_void, 4);
+        let ok = WinHttpSendRequest(req, null(), 0, null(), 0, 0, 0) != 0
+            && WinHttpReceiveResponse(req, null_mut()) != 0;
+        if !ok {
+            WinHttpCloseHandle(req);
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            return Err("Network request failed".into());
+        }
+        let mut status: u32 = 0;
+        let mut slen: u32 = 4;
+        let mut idx: u32 = 0;
+        WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            &mut status as *mut u32 as *mut c_void,
+            &mut slen,
+            &mut idx,
+        );
+        if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {
+            WinHttpCloseHandle(req);
+            WinHttpCloseHandle(conn);
+            WinHttpCloseHandle(session);
+            return Err(format!("Unexpected HTTP {}", status));
+        }
+        let mut buf = [0u16; 1024];
+        let mut blen: u32 = (buf.len() * 2) as u32;
+        let mut lidx: u32 = 0;
+        let got = WinHttpQueryHeaders(
+            req,
+            WINHTTP_QUERY_LOCATION,
+            null(),
+            buf.as_mut_ptr() as *mut c_void,
+            &mut blen,
+            &mut lidx,
+        );
+        WinHttpCloseHandle(req);
+        WinHttpCloseHandle(conn);
+        WinHttpCloseHandle(session);
+        if got == 0 || blen == 0 {
+            return Err("Missing Location header".into());
+        }
+        let u16_len = (blen as usize / 2).min(buf.len());
+        let loc = String::from_utf16_lossy(&buf[..u16_len]).trim_end_matches('\0').trim().to_string();
+        if loc.is_empty() {
+            return Err("Empty Location header".into());
+        }
+        Ok(loc)
+    }
 }
 
 pub fn http_get_bytes_with_timeout(
@@ -250,6 +329,28 @@ pub fn http_get_bytes_with_timeout(
 }
 
 pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
+    let redir_url = format!("https://github.com/{}/releases/latest", GITHUB_REPO);
+    if let Ok(loc) = fetch_redirect_location(&redir_url) {
+        if let Some(pos) = loc.rfind("/tag/") {
+            let tag = loc[pos + 5..]
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !tag.is_empty() {
+                let exe_url = format!(
+                    "https://github.com/{}/releases/download/{}/Captify.exe",
+                    GITHUB_REPO, tag
+                );
+                return Ok(ReleaseInfo {
+                    tag,
+                    exe_url: Some(exe_url),
+                });
+            }
+        }
+    }
+
     let url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);
     let data = http_get_bytes_with_timeout(
         &url,

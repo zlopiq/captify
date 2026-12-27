@@ -238,6 +238,8 @@ extern "system" {
     fn InvalidateRect(hwnd: HWND, rect: *const RECT, erase: BOOL) -> BOOL;
     fn LoadCursorW(inst: HINSTANCE, name: *const u16) -> HCURSOR;
     fn LoadIconW(inst: HINSTANCE, name: *const u16) -> HICON;
+    fn LoadImageW(inst: HINSTANCE, name: *const u16, typ: UINT, cx: i32, cy: i32, flags: UINT) -> HANDLE;
+    fn SendMessageW(hwnd: HWND, msg: UINT, wp: WPARAM, lp: LPARAM) -> LRESULT;
     fn SetCursor(hcur: HCURSOR) -> HCURSOR;
     fn TrackMouseEvent(tme: *mut TRACKMOUSEEVENT) -> BOOL;
     fn SetCapture(hwnd: HWND) -> HWND;
@@ -261,6 +263,11 @@ extern "system" {
     fn DwmSetWindowAttribute(hwnd: HWND, attr: DWORD, val: *const c_void, cb: DWORD) -> i32;
 }
 
+#[link(name = "shell32")]
+extern "system" {
+    fn SetCurrentProcessExplicitAppUserModelID(app_id: *const u16) -> i32;
+}
+
 const WS_POPUP: DWORD = 0x80000000;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
@@ -280,6 +287,14 @@ const WM_LBUTTONUP: UINT = 0x0202;
 const WM_MOUSELEAVE: UINT = 0x02A3;
 const WM_APP_REFRESH: UINT = 0x8001;
 const WM_APP_RELAUNCH: UINT = 0x8002;
+const WM_SETICON: UINT = 0x0080;
+const ICON_SMALL: WPARAM = 0;
+const ICON_BIG: WPARAM = 1;
+const IMAGE_ICON: UINT = 1;
+const SM_CXICON: i32 = 11;
+const SM_CYICON: i32 = 12;
+const SM_CXSMICON: i32 = 49;
+const SM_CYSMICON: i32 = 50;
 const VK_ESCAPE: usize = 0x1B;
 
 const TME_LEAVE: DWORD = 0x00000002;
@@ -291,7 +306,7 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.12";
+const VERSION: &str = "1.2.13";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -843,10 +858,114 @@ fn fetch_and_apply_latest_exe(base_dir: &Path) -> Result<Option<String>, String>
     Ok(Some(rel.tag))
 }
 
-fn install_to_shortcut_inner(base_dir: &Path) -> Result<(String, Option<String>), String> {
+fn is_running_from_dir(base_dir: &Path) -> bool {
+    let Ok(cur_exe) = env::current_exe() else {
+        return false;
+    };
+    let target_exe = base_dir.join("Captify.exe");
+    fs::canonicalize(&cur_exe)
+        .ok()
+        .zip(fs::canonicalize(&target_exe).ok())
+        .map(|(a, b)| a == b)
+        .unwrap_or(false)
+}
+
+fn copy_self_to_install_dir(base_dir: &Path) {
+    let Ok(cur_exe) = env::current_exe() else {
+        return;
+    };
+    let target_exe = base_dir.join("Captify.exe");
+    let same = fs::canonicalize(&cur_exe)
+        .ok()
+        .zip(fs::canonicalize(&target_exe).ok())
+        .map(|(a, b)| a == b)
+        .unwrap_or(false);
+    if same {
+        return;
+    }
+    let _ = fs::create_dir_all(base_dir);
+    if fs::copy(&cur_exe, &target_exe).is_err() && target_exe.is_file() {
+        let old_exe = base_dir.join("Captify.old.exe");
+        let _ = fs::remove_file(&old_exe);
+        if fs::rename(&target_exe, &old_exe).is_ok() {
+            if fs::copy(&cur_exe, &target_exe).is_err() {
+                let _ = fs::rename(&old_exe, &target_exe);
+            }
+        }
+    }
+}
+
+fn create_captify_shortcuts(base_dir: &Path) -> usize {
+    let exe = base_dir.join("Captify.exe");
+    let exe_esc = exe.display().to_string().replace('\'', "''");
+    let dir_esc = base_dir.display().to_string().replace('\'', "''");
+    let mut cmds = Vec::new();
+    let mut expected = 0usize;
+
+    if let Some(u) = env::var_os("USERPROFILE") {
+        let d_lnk = PathBuf::from(u).join(r"Desktop\Captify.lnk");
+        if let Some(par) = d_lnk.parent() {
+            let _ = fs::create_dir_all(par);
+        }
+        let d_esc = d_lnk.display().to_string().replace('\'', "''");
+        cmds.push(format!(
+            "$s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Arguments = ''; $s.WorkingDirectory = '{}'; $s.IconLocation = '{},0'; $s.Description = 'Captify Launcher'; $s.Save()",
+            d_esc, exe_esc, dir_esc, exe_esc
+        ));
+        expected += 1;
+    }
+
+    if let Some(ad) = env::var_os("APPDATA") {
+        let sm_dir = PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs\Captify");
+        let _ = fs::create_dir_all(&sm_dir);
+        let sm_lnk = sm_dir.join("Captify.lnk");
+        let sm_esc = sm_lnk.display().to_string().replace('\'', "''");
+        cmds.push(format!(
+            "$s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Arguments = ''; $s.WorkingDirectory = '{}'; $s.IconLocation = '{},0'; $s.Description = 'Captify Launcher'; $s.Save()",
+            sm_esc, exe_esc, dir_esc, exe_esc
+        ));
+        let fld_lnk = sm_dir.join("Captify Folder.lnk");
+        let fld_esc = fld_lnk.display().to_string().replace('\'', "''");
+        cmds.push(format!(
+            "$s = $ws.CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Description = 'Open Captify Folder'; $s.Save()",
+            fld_esc, dir_esc
+        ));
+        expected += 2;
+    }
+
+    if cmds.is_empty() {
+        return 0;
+    }
+    let ps = format!("$ws = New-Object -ComObject WScript.Shell; {}", cmds.join("; "));
+    let ok = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if ok { expected } else { 0 }
+}
+
+fn remove_captify_shortcuts() {
+    if let Some(u) = env::var_os("USERPROFILE") {
+        let d_lnk = PathBuf::from(u).join(r"Desktop\Captify.lnk");
+        if d_lnk.is_file() {
+            let _ = fs::remove_file(&d_lnk);
+        }
+    }
+    if let Some(ad) = env::var_os("APPDATA") {
+        let sm_dir = PathBuf::from(ad).join(r"Microsoft\Windows\Start Menu\Programs\Captify");
+        if sm_dir.is_dir() {
+            let _ = fs::remove_dir_all(&sm_dir);
+        }
+    }
+}
+
+fn install_to_shortcut_inner(base_dir: &Path) -> Result<(String, Option<String>, bool), String> {
     let fetched_tag = fetch_and_apply_latest_exe(base_dir).ok().flatten();
     if fetched_tag.is_none() {
         extract_embedded_bundle(base_dir, false)?;
+        copy_self_to_install_dir(base_dir);
     }
     if let Some(ver) = detect_latest_capcut() {
         let _ = sync_plugin_qt_version(base_dir, ver.qt_major, ver.qt_minor);
@@ -884,11 +1003,16 @@ fn install_to_shortcut_inner(base_dir: &Path) -> Result<(String, Option<String>)
             updated += 1;
         }
     }
+    let _ = create_captify_shortcuts(base_dir);
+    let from_outside = !is_running_from_dir(base_dir);
+    let relaunch_installed = fetched_tag.is_some() || from_outside;
     if updated > 0 {
         if let Some(tag) = fetched_tag {
-            Ok((format!("Installed latest ({}). Restarting...", tag), Some(tag)))
+            Ok((format!("Installed latest ({}). Restarting...", tag), Some(tag), relaunch_installed))
+        } else if from_outside {
+            Ok(("Installed. Opening Captify...".into(), None, true))
         } else {
-            Ok(("Installed. Open CapCut normally.".into(), None))
+            Ok(("Installed. Open CapCut normally.".into(), None, false))
         }
     } else {
         Err("Failed to update CapCut shortcuts".into())
@@ -896,10 +1020,11 @@ fn install_to_shortcut_inner(base_dir: &Path) -> Result<(String, Option<String>)
 }
 
 fn install_to_shortcut(base_dir: &Path) -> Result<String, String> {
-    install_to_shortcut_inner(base_dir).map(|(msg, _)| msg)
+    install_to_shortcut_inner(base_dir).map(|(msg, _, _)| msg)
 }
 
 fn uninstall_from_shortcut(base_dir: &Path) -> Result<String, String> {
+    remove_captify_shortcuts();
     let orig = env::var_os("LOCALAPPDATA")
         .map(|la| PathBuf::from(la).join(r"CapCut\Apps\CapCut.exe"));
     for (lnk, bak, def_arg) in capcut_shortcut_targets(base_dir) {
@@ -1544,7 +1669,7 @@ unsafe fn paint(hwnd: HWND) {
     draw_txt(
         rt,
         st.gfx.fmt_val,
-        if installed { "Desktop & Start Menu (Installed)" } else { "Not installed" },
+        if installed { "Desktop & Start Menu (CapCut + Captify)" } else { "Not installed" },
         D2D1RectF { left: vx, top: 134.0, right: vr, bottom: 162.0 },
         if installed { txt_pri } else { txt_lbl },
     );
@@ -1758,13 +1883,15 @@ fn handle_click(id: i32) {
         std::thread::spawn(move || {
             let res = install_to_shortcut_inner(&bd);
             let mut relaunch_tag = None;
+            let mut should_relaunch = false;
             if let Some(m) = STATE.get() {
                 if let Ok(mut st) = m.lock() {
                     match res {
-                        Ok((msg, tag_opt)) => {
+                        Ok((msg, tag_opt, do_relaunch)) => {
                             st.status_ok = 1;
                             st.status_msg = msg;
                             relaunch_tag = tag_opt;
+                            should_relaunch = do_relaunch;
                         }
                         Err(e) => { st.status_ok = -1; st.status_msg = e; }
                     }
@@ -1772,12 +1899,18 @@ fn handle_click(id: i32) {
                 }
             }
             unsafe { PostMessageW(hwnd, WM_APP_REFRESH, 0, 0); }
-            if let Some(tag) = relaunch_tag {
-                std::thread::sleep(std::time::Duration::from_millis(350));
+            if should_relaunch {
+                std::thread::sleep(std::time::Duration::from_millis(250));
                 let new_exe = bd.join("Captify.exe");
-                let _ = Command::new(&new_exe)
-                    .args(["--no-auto-update", "--wait-restart", "--updated", &tag])
-                    .spawn();
+                if let Some(tag) = relaunch_tag {
+                    let _ = Command::new(&new_exe)
+                        .args(["--no-auto-update", "--wait-restart", "--updated", &tag])
+                        .spawn();
+                } else {
+                    let _ = Command::new(&new_exe)
+                        .args(["--no-auto-update", "--wait-restart", "--installed"])
+                        .spawn();
+                }
                 unsafe { PostMessageW(hwnd, WM_APP_RELAUNCH, 0, 0); }
             }
         });
@@ -1996,6 +2129,7 @@ fn main() {
     let auto_update_gui = args.iter().any(|a| a == "--update-gui");
     let no_auto_update = args.iter().any(|a| a == "--no-auto-update");
     let wait_restart = args.iter().any(|a| a == "--wait-restart");
+    let installed_banner = args.iter().any(|a| a == "--installed");
     let updated_banner = args
         .iter()
         .position(|a| a == "--updated")
@@ -2042,22 +2176,45 @@ fn main() {
     }
 
     unsafe {
+        let app_id_w = to_wide("Captify.Launcher");
+        SetCurrentProcessExplicitAppUserModelID(app_id_w.as_ptr());
         SetProcessDPIAware();
         let cls_w = to_wide("CaptifyInstallerCls");
         let mtx_w = to_wide("Local\\CaptifyInstallerSingleInstance");
-        let mtx = CreateMutexW(null(), 1, mtx_w.as_ptr());
-        if mtx != 0 && GetLastError() == ERROR_ALREADY_EXISTS {
-            let existing = FindWindowW(cls_w.as_ptr(), null());
-            if existing != 0 {
-                ShowWindow(existing, SW_RESTORE);
-                SetForegroundWindow(existing);
+        let mut mtx: HANDLE = 0;
+        let max_tries = if wait_restart { 25 } else { 1 };
+        for attempt in 0..max_tries {
+            mtx = CreateMutexW(null(), 1, mtx_w.as_ptr());
+            if mtx != 0 && GetLastError() == ERROR_ALREADY_EXISTS {
+                CloseHandle(mtx);
+                mtx = 0;
+                if attempt + 1 < max_tries {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    continue;
+                }
+                let existing = FindWindowW(cls_w.as_ptr(), null());
+                if existing != 0 {
+                    ShowWindow(existing, SW_RESTORE);
+                    SetForegroundWindow(existing);
+                }
+                return;
             }
-            CloseHandle(mtx);
-            return;
+            break;
         }
 
         let hinst = GetModuleHandleW(null());
-        let hicon = LoadIconW(hinst, 1 as *const u16);
+        let big_cx = GetSystemMetrics(SM_CXICON).max(32);
+        let big_cy = GetSystemMetrics(SM_CYICON).max(32);
+        let sm_cx = GetSystemMetrics(SM_CXSMICON).max(16);
+        let sm_cy = GetSystemMetrics(SM_CYSMICON).max(16);
+        let mut hicon_big = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, big_cx, big_cy, 0);
+        if hicon_big == 0 {
+            hicon_big = LoadIconW(hinst, 1 as *const u16);
+        }
+        let mut hicon_sm = LoadImageW(hinst, 1 as *const u16, IMAGE_ICON, sm_cx, sm_cy, 0);
+        if hicon_sm == 0 {
+            hicon_sm = hicon_big;
+        }
         let wc = WNDCLASSEXW {
             cb_size: std::mem::size_of::<WNDCLASSEXW>() as UINT,
             style: 0,
@@ -2065,12 +2222,12 @@ fn main() {
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
             h_instance: hinst,
-            h_icon: hicon,
+            h_icon: hicon_big,
             h_cursor: LoadCursorW(0, IDC_ARROW),
             hbr_background: 0,
             lpsz_menu_name: null(),
             lpsz_class_name: cls_w.as_ptr(),
-            h_icon_sm: hicon,
+            h_icon_sm: hicon_sm,
         };
         RegisterClassExW(&wc);
 
@@ -2089,6 +2246,12 @@ fn main() {
             hinst,
             null_mut(),
         );
+        if hicon_big != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, hicon_big);
+        }
+        if hicon_sm != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, hicon_sm);
+        }
 
         let s = get_dpi(hwnd) / 96.0;
         let ww = (WIN_W * s).round() as i32;
@@ -2115,8 +2278,15 @@ fn main() {
             status_msg: updated_banner
                 .as_ref()
                 .map(|t| format!("Updated to {}.", t))
+                .or_else(|| {
+                    if installed_banner {
+                        Some("Installed. Open CapCut normally.".into())
+                    } else {
+                        None
+                    }
+                })
                 .unwrap_or_default(),
-            status_ok: if updated_banner.is_some() { 1 } else { 0 },
+            status_ok: if updated_banner.is_some() || installed_banner { 1 } else { 0 },
             gfx: D2DRes::default(),
         };
         refresh_status(&mut st);

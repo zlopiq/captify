@@ -557,6 +557,16 @@ Item {
         if (!card) return
         var hList = p4fHidden.slice()
         var bList = proBadges.slice()
+        var cardRec = findSaved(hList, card)
+        if (!cardRec) {
+            cardRec = { obj: card, hasShowVip: (card.showVipFeatures !== undefined), origShowVip: Boolean(card.showVipFeatures) }
+            hList.push(cardRec)
+        }
+        if (cardRec.hasShowVip) {
+            try { card.showVipFeatures = captifyRoot.p4fVisuals ? false : cardRec.origShowVip } catch (es) {}
+        }
+        var bRec = findSaved(bList, card)
+        var avatar = null
         var q = [card]
         var seen = 0
         while (q.length > 0 && seen < 120) {
@@ -565,50 +575,37 @@ Item {
             if (c.objectName === "CaptifyProBadge" || c.objectName === "CaptifyNativeBar") continue
             seen++
             var cn = ("" + c).split("(")[0]
-            if (cn.indexOf("HomeUserSubscribeView") >= 0) {
-                if (!findSaved(hList, c)) {
-                    hList.push({ obj: c })
-                }
-                c.visible = !captifyRoot.p4fVisuals
-            } else if (cn.indexOf("QQuickText") >= 0 && c.parent && c.visible && c.text && c.text.length > 0) {
-                var tl = ("" + c.text).toLowerCase().trim()
-                if (tl !== "sign in" && tl !== "log in" && tl !== "click to log in" && tl !== "join pro" && tl !== "pro" && tl !== "personal" && tl.indexOf("capcut") !== 0 && tl.indexOf("id:") !== 0) {
-                    try {
-                        var rel = c.mapToItem ? c.mapToItem(card, 0, 0) : { x: 0, y: 99 }
-                        if (rel && rel.x >= 32 && rel.y >= 0 && rel.y <= 26) {
-                            var rec = null
-                            for (var bi = 0; bi < bList.length; bi++) {
-                                if (bList[bi].obj === c) {
-                                    rec = bList[bi]
-                                    break
-                                }
-                            }
-                            if (!rec) {
-                                var bqml = "import QtQuick\nRectangle { objectName: \"CaptifyProBadge\"; width: pr.implicitWidth + 8; height: 14; radius: 3; color: \"#2F3036\"; z: 20; Row { id: pr; anchors.centerIn: parent; spacing: 2; Text { text: \"\u25c6\"; color: \"#A58AFF\"; font.pixelSize: 7; anchors.verticalCenter: parent.verticalCenter } Text { text: \"Pro\"; color: \"#A58AFF\"; font.pixelSize: 9; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter } } }"
-                                var badge = Qt.createQmlObject(bqml, c.parent, "captifyHomeProBadge")
-                                if (badge) {
-                                    rec = { obj: c, badge: badge }
-                                    bList.push(rec)
-                                }
-                            }
-                            if (rec && rec.badge) {
-                                rec.badge.visible = captifyRoot.p4fVisuals
-                                try {
-                                    if (c.anchors) c.anchors.rightMargin = captifyRoot.p4fVisuals ? 38 : 0
-                                } catch (ea1) {}
-                                var bw = rec.badge.width || 32
-                                var maxW = c.parent.width || 120
-                                rec.badge.x = Math.min(Math.round(c.implicitWidth) + 5, Math.max(0, Math.round(maxW - bw)))
-                                rec.badge.y = Math.round((c.parent.height - rec.badge.height) / 2)
-                            }
+            if (cn.indexOf("HomeUserSubscribeView") >= 0 || cn.indexOf("HomeCCVipInfo") >= 0) {
+                try { c.visible = !captifyRoot.p4fVisuals } catch (ev) {}
+            } else if (!bRec && !avatar && cn.indexOf("QQuickRectangle") >= 0) {
+                try {
+                    var cw = Math.round(c.width || 0)
+                    var ch = Math.round(c.height || 0)
+                    if (cw >= 28 && cw <= 40 && ch >= 28 && ch <= 40) {
+                        var rel = c.mapToItem ? c.mapToItem(card, 0, 0) : { x: 99, y: 99 }
+                        if (rel && rel.x >= 0 && rel.x <= 20 && rel.y >= 0 && rel.y <= 20) {
+                            avatar = c
                         }
-                    } catch (ep) {}
-                }
+                    }
+                } catch (ea) {}
             }
             try {
                 var ck = c.children
                 for (var ci = 0; ck && ci < ck.length; ci++) q.push(ck[ci])
             } catch (ec) {}
+        }
+        if (!bRec && avatar) {
+            try {
+                var bqml = "import QtQuick\nRectangle { objectName: \"CaptifyProBadge\"; width: pr.implicitWidth + 8; height: 13; radius: 4; color: \"#2F3036\"; border.width: 1; border.color: \"#A58AFF\"; anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: -3; z: 30; Row { id: pr; anchors.centerIn: parent; spacing: 2; Text { text: \"\u25c6\"; color: \"#A58AFF\"; font.pixelSize: 7; anchors.verticalCenter: parent.verticalCenter } Text { text: \"Pro\"; color: \"#A58AFF\"; font.pixelSize: 8; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter } } }"
+                var badge = Qt.createQmlObject(bqml, avatar, "captifyHomeProBadge")
+                if (badge) {
+                    bRec = { obj: card, badge: badge }
+                    bList.push(bRec)
+                }
+            } catch (eb) {}
+        }
+        if (bRec && bRec.badge) {
+            bRec.badge.visible = captifyRoot.p4fVisuals
         }
         p4fHidden = hList
         proBadges = bList
@@ -2836,6 +2833,7 @@ fn is_p4f_pro_ui(icls: &str) -> bool {
         "VipFeatureBanner",
         "SubscribeCardView",
         "HomeUserSubscribeView",
+        "HomeCCVipInfo",
         "MainTitleSubscribeView",
         "CCProButton",
         "VipButton",

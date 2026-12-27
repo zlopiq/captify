@@ -4,9 +4,9 @@ Simple custom theme and plugin loader for CapCut Desktop on Windows. Drop in `.c
 
 ## What it does
 
-- **Themes (`.css`)** — real CSS rules with `:root` variables, `var(--...)`, color swaps like `[color="#121212"]`, `#objectName`, and Qt class selectors.
-- **Plugins (`.js`)** — actual JavaScript running inside CapCut's QML engine (`onLoad`, `onUnload`, `onRun`).
-- **One exe** — `Captify.exe` handles install, launch, repair, and updates automatically. When a new release goes up, CapCut lets you know and clicking **Update** grabs the latest `Captify.exe`.
+- **Themes (`.css`):** real CSS rules with `:root` variables, `var(--...)`, color swaps like `[color="#121212"]`, `#objectName`, and Qt class selectors.
+- **Plugins (`.js`):** actual JavaScript running inside CapCut's QML engine (`onLoad`, `onUnload`, `onRun`).
+- **One exe:** `Captify.exe` handles install, launch, repair, and updates automatically. When a new release goes up, CapCut lets you know and clicking **Update** grabs the latest `Captify.exe`.
 - Comes with 7 themes (Catppuccin Mocha, Crimson OLED, Emerald Matrix, Midnight Purple, Nord Frost, OLED Black Purple, Default) and 5 plugins (`compoundclipexporter`, `hide_update_popup`, `oled_enhancer`, `open_drafts`, `quick_backup`).
 
 ## Build it yourself
@@ -87,4 +87,4 @@ const plugin = {
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE).

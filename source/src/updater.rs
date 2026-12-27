@@ -6,7 +6,7 @@ use std::path::Path;
 use std::ptr::{null, null_mut};
 
 pub const GITHUB_REPO: &str = "zlopiq/captify";
-pub const CAPTIFY_VERSION: &str = "1.2.5";
+pub const CAPTIFY_VERSION: &str = "1.2.6";
 
 type HInternet = *mut c_void;
 
@@ -76,6 +76,7 @@ extern "system" {
 }
 
 const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+const WINHTTP_FLAG_REFRESH: u32 = 0x0000_0100;
 const WINHTTP_OPTION_REDIRECT_POLICY: u32 = 88;
 const WINHTTP_OPTION_REDIRECT_POLICY_NEVER: u32 = 0;
 const WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS: u32 = 2;
@@ -176,7 +177,7 @@ fn fetch_redirect_location(url: &str) -> Result<String, String> {
         }
         let verb = to_w("HEAD");
         let path_w = to_w(&path);
-        let flags = if https { WINHTTP_FLAG_SECURE } else { 0 };
+        let flags = WINHTTP_FLAG_REFRESH | if https { WINHTTP_FLAG_SECURE } else { 0 };
         let req = WinHttpOpenRequest(conn, verb.as_ptr(), path_w.as_ptr(), null(), null(), null(), flags);
         if req.is_null() {
             WinHttpCloseHandle(conn);
@@ -185,7 +186,8 @@ fn fetch_redirect_location(url: &str) -> Result<String, String> {
         }
         let no_redir = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(req, WINHTTP_OPTION_REDIRECT_POLICY, &no_redir as *const u32 as *const c_void, 4);
-        let ok = WinHttpSendRequest(req, null(), 0, null(), 0, 0, 0) != 0
+        let hdr_w = to_w("Cache-Control: no-cache\r\nPragma: no-cache\r\n");
+        let ok = WinHttpSendRequest(req, hdr_w.as_ptr(), u32::MAX, null(), 0, 0, 0) != 0
             && WinHttpReceiveResponse(req, null_mut()) != 0;
         if !ok {
             WinHttpCloseHandle(req);
@@ -259,7 +261,7 @@ pub fn http_get_bytes_with_timeout(
         }
         let verb = to_w("GET");
         let path_w = to_w(&path);
-        let flags = if https { WINHTTP_FLAG_SECURE } else { 0 };
+        let flags = WINHTTP_FLAG_REFRESH | if https { WINHTTP_FLAG_SECURE } else { 0 };
         let req = WinHttpOpenRequest(conn, verb.as_ptr(), path_w.as_ptr(), null(), null(), null(), flags);
         if req.is_null() {
             WinHttpCloseHandle(conn);
@@ -328,8 +330,34 @@ pub fn http_get_bytes_with_timeout(
     }
 }
 
+fn fetch_latest_tag_from_atom() -> Option<String> {
+    let url = format!(
+        "https://github.com/{}/releases.atom?t={}",
+        GITHUB_REPO,
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    );
+    let data = http_get_bytes_with_timeout(&url, "Cache-Control: no-cache\r\n", 256 * 1024, 3000, 4000).ok()?;
+    let txt = std::str::from_utf8(&data).ok()?;
+    let entry_pos = txt.find("<entry>")?;
+    let entry = &txt[entry_pos..];
+    let t1 = entry.find("<title>")? + 7;
+    let t2 = entry[t1..].find("</title>")? + t1;
+    let tag = entry[t1..t2].trim();
+    if tag.is_empty() {
+        return None;
+    }
+    Some(tag.to_string())
+}
+
 pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
-    let redir_url = format!("https://github.com/{}/releases/latest", GITHUB_REPO);
+    let bust = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let redir_url = format!("https://github.com/{}/releases/latest?t={}", GITHUB_REPO, bust);
     if let Ok(loc) = fetch_redirect_location(&redir_url) {
         if let Some(pos) = loc.rfind("/tag/") {
             let tag = loc[pos + 5..]
@@ -349,6 +377,17 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo, String> {
                 });
             }
         }
+    }
+
+    if let Some(tag) = fetch_latest_tag_from_atom() {
+        let exe_url = format!(
+            "https://github.com/{}/releases/download/{}/Captify.exe",
+            GITHUB_REPO, tag
+        );
+        return Ok(ReleaseInfo {
+            tag,
+            exe_url: Some(exe_url),
+        });
     }
 
     let url = format!("https://api.github.com/repos/{}/releases/latest", GITHUB_REPO);

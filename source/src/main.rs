@@ -291,7 +291,7 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.5";
+const VERSION: &str = "1.2.6";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -597,7 +597,7 @@ fn extract_embedded_bundle(base_dir: &Path, force_all: bool) -> Result<usize, St
             .zip(fs::canonicalize(&target_exe).ok())
             .map(|(a, b)| a == b)
             .unwrap_or(false);
-        if !same {
+        if !same && (force_all || !target_exe.is_file()) {
             let _ = fs::copy(&cur_exe, &target_exe);
         }
     }
@@ -843,7 +843,7 @@ fn fetch_and_apply_latest_exe(base_dir: &Path) -> Result<Option<String>, String>
     Ok(Some(rel.tag))
 }
 
-fn install_to_shortcut(base_dir: &Path) -> Result<String, String> {
+fn install_to_shortcut_inner(base_dir: &Path) -> Result<(String, Option<String>), String> {
     let fetched_tag = fetch_and_apply_latest_exe(base_dir).ok().flatten();
     if fetched_tag.is_none() {
         extract_embedded_bundle(base_dir, false)?;
@@ -886,13 +886,17 @@ fn install_to_shortcut(base_dir: &Path) -> Result<String, String> {
     }
     if updated > 0 {
         if let Some(tag) = fetched_tag {
-            Ok(format!("Installed latest ({}). Open CapCut normally.", tag))
+            Ok((format!("Installed latest ({}). Restarting...", tag), Some(tag)))
         } else {
-            Ok("Installed. Open CapCut normally.".into())
+            Ok(("Installed. Open CapCut normally.".into(), None))
         }
     } else {
         Err("Failed to update CapCut shortcuts".into())
     }
+}
+
+fn install_to_shortcut(base_dir: &Path) -> Result<String, String> {
+    install_to_shortcut_inner(base_dir).map(|(msg, _)| msg)
 }
 
 fn uninstall_from_shortcut(base_dir: &Path) -> Result<String, String> {
@@ -1601,11 +1605,23 @@ fn start_update_worker(hwnd: HWND, bd: PathBuf, silent_if_current: bool) {
         let mut updated_tag = None;
         let msg_opt: Option<(i32, String)> = match remote {
             Ok(Some(tag)) => {
+                append_runtime_log(&bd, &format!("auto-update downloaded {}", tag));
                 updated_tag = Some(tag.clone());
                 Some((1, format!("Updated to {}. Restarting...", tag)))
             }
             Ok(None) => {
                 let _ = extract_embedded_bundle(&bd, false);
+                if let Ok(cur_exe) = env::current_exe() {
+                    let target_exe = bd.join("Captify.exe");
+                    let same = fs::canonicalize(&cur_exe)
+                        .ok()
+                        .zip(fs::canonicalize(&target_exe).ok())
+                        .map(|(a, b)| a == b)
+                        .unwrap_or(false);
+                    if !same {
+                        let _ = fs::copy(&cur_exe, &target_exe);
+                    }
+                }
                 let changed = detect_latest_capcut()
                     .and_then(|v| sync_plugin_qt_version(&bd, v.qt_major, v.qt_minor).ok())
                     .unwrap_or(false);
@@ -1615,8 +1631,11 @@ fn start_update_worker(hwnd: HWND, bd: PathBuf, silent_if_current: bool) {
                     Some((1, format!("Up to date (v{}).", updater::CAPTIFY_VERSION)))
                 }
             }
-            Err(_) => {
-                let _ = extract_embedded_bundle(&bd, false);
+            Err(e) => {
+                append_runtime_log(&bd, &format!("auto-update check failed: {}", e));
+                if !plugin_dll_path(&bd).is_file() {
+                    let _ = extract_embedded_bundle(&bd, false);
+                }
                 if silent_if_current {
                     None
                 } else {
@@ -1696,17 +1715,30 @@ fn handle_click(id: i32) {
         };
         unsafe { InvalidateRect(hwnd, null(), 0); }
         std::thread::spawn(move || {
-            let res = install_to_shortcut(&bd);
+            let res = install_to_shortcut_inner(&bd);
+            let mut relaunch_tag = None;
             if let Some(m) = STATE.get() {
                 if let Ok(mut st) = m.lock() {
                     match res {
-                        Ok(msg) => { st.status_ok = 1; st.status_msg = msg; }
+                        Ok((msg, tag_opt)) => {
+                            st.status_ok = 1;
+                            st.status_msg = msg;
+                            relaunch_tag = tag_opt;
+                        }
                         Err(e) => { st.status_ok = -1; st.status_msg = e; }
                     }
                     refresh_status(&mut st);
                 }
             }
             unsafe { PostMessageW(hwnd, WM_APP_REFRESH, 0, 0); }
+            if let Some(tag) = relaunch_tag {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                let new_exe = bd.join("Captify.exe");
+                let _ = Command::new(&new_exe)
+                    .args(["--no-auto-update", "--wait-restart", "--updated", &tag])
+                    .spawn();
+                unsafe { PostMessageW(hwnd, WM_APP_RELAUNCH, 0, 0); }
+            }
         });
         return;
     }
@@ -1961,7 +1993,9 @@ fn main() {
         return;
     }
 
-    let _ = extract_embedded_bundle(&base_dir, false);
+    if !plugin_dll_path(&base_dir).is_file() || no_auto_update {
+        let _ = extract_embedded_bundle(&base_dir, false);
+    }
     if wait_restart {
         std::thread::sleep(std::time::Duration::from_millis(500));
     }

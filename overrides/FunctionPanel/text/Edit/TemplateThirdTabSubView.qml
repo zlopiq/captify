@@ -45,6 +45,7 @@ QUIShapeRectangle {
     property var captifyHookRef: null
     property int lastSyncedTplRev: 0
     property bool captifyDestroying: false
+    property color captifyAccent: "#00c1cd"
 
     function findCaptifyHook() {
         if (captifyDestroying) return null
@@ -107,12 +108,37 @@ QUIShapeRectangle {
         var h = findCaptifyHook()
         if (!h) return
         try {
+            if (h.accentHex && typeof h.accentHex === "string" && h.accentHex.charAt(0) === "#") {
+                captifyAccent = h.accentHex
+            }
             if (h.tplListRev !== lastSyncedTplRev || myTemplates.length === 0) {
+                var prevIds = {}
+                for (var pi = 0; pi < myTemplates.length; pi++) {
+                    if (myTemplates[pi] && myTemplates[pi].id) prevIds[myTemplates[pi].id] = true
+                }
                 lastSyncedTplRev = h.tplListRev
+                var nextList = []
                 try {
-                    myTemplates = JSON.parse(h.tplListJson || "[]") || []
+                    nextList = JSON.parse(h.tplListJson || "[]") || []
                 } catch (e) {
-                    myTemplates = []
+                    nextList = []
+                }
+                myTemplates = nextList
+                if (myTemplates.length > 0) {
+                    var foundSel = false
+                    var newestAdded = null
+                    for (var ni = 0; ni < myTemplates.length; ni++) {
+                        var row = myTemplates[ni]
+                        if (row && row.id === root.selectedTplId) foundSel = true
+                        if (row && row.id && !prevIds[row.id]) newestAdded = row
+                    }
+                    if (newestAdded && Object.keys(prevIds).length > 0) {
+                        root.selectedTplId = newestAdded.id
+                        root.selectedTplName = newestAdded.name || newestAdded.id
+                    } else if (!foundSel) {
+                        root.selectedTplId = myTemplates[0].id
+                        root.selectedTplName = myTemplates[0].name || myTemplates[0].id
+                    }
                 }
             }
             if (h.tplStatus !== undefined && h.tplStatus.length > 0) {
@@ -639,9 +665,9 @@ QUIShapeRectangle {
                             anchors.fill: parent
                             anchors.margins: 4
                             radius: 6
-                            color: maCard.containsMouse ? LVColor.Fill_Button_Level3 : LVColor.Fill_Button_Level2
-                            border.width: isSel ? 1.5 : 0
-                            border.color: LVColor.Brand_Primary_Line
+                            color: maCard.containsMouse ? "#282c36" : "#1c1f26"
+                            border.width: isSel ? 1.5 : 1
+                            border.color: isSel ? root.captifyAccent : Qt.rgba(1, 1, 1, 0.08)
 
                             Rectangle {
                                 id: previewBox
@@ -672,7 +698,7 @@ QUIShapeRectangle {
                                     width: 28
                                     height: 12
                                     radius: 3
-                                    color: LVColor.Brand_Primary_Line
+                                    color: root.captifyAccent
                                     Text {
                                         anchors.centerIn: parent
                                         text: "Anim"
@@ -780,15 +806,18 @@ Right-click a caption -> Save caption template"
                         spacing: 6
 
                         Rectangle {
-                            width: Math.max(92, parent.width - 104)
-                            height: 24
-                            radius: 4
-                            opacity: root.selectedTplId.length > 0 ? 1.0 : 0.45
-                            color: maApplyTpl.containsMouse && root.selectedTplId.length > 0 ? Qt.lighter(LVColor.Brand_Primary_Line, 1.08) : LVColor.Brand_Primary_Line
+                            width: Math.max(80, parent.width - 104)
+                            height: 26
+                            radius: 5
+                            color: root.selectedTplId.length > 0
+                                ? (maApplyTpl.containsMouse ? Qt.lighter(root.captifyAccent, 1.12) : root.captifyAccent)
+                                : "#2a2e38"
+                            border.width: 1
+                            border.color: root.selectedTplId.length > 0 ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.10)
                             Text {
                                 anchors.centerIn: parent
                                 text: root.selectedTplId.length > 0 ? "Apply & Reload" : "Select template"
-                                color: "#0b1213"
+                                color: root.selectedTplId.length > 0 ? "#0b1213" : "#9aa0aa"
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
                             }
@@ -804,13 +833,15 @@ Right-click a caption -> Save caption template"
 
                         Rectangle {
                             width: 66
-                            height: 24
-                            radius: 4
-                            color: maSaveCur.containsMouse ? LVColor.Fill_Button_Level3 : LVColor.Fill_Button_Level2
+                            height: 26
+                            radius: 5
+                            color: maSaveCur.containsMouse ? "#383d49" : "#2a2e38"
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.10)
                             Text {
                                 anchors.centerIn: parent
                                 text: "+ Save"
-                                color: LVColor.White0_Text_Primary
+                                color: "#f1f1f4"
                                 font.pixelSize: 11
                             }
                             MouseArea {
@@ -827,13 +858,15 @@ Right-click a caption -> Save caption template"
 
                         Rectangle {
                             width: 26
-                            height: 24
-                            radius: 4
-                            color: maTplDir.containsMouse ? LVColor.Fill_Button_Level3 : LVColor.Fill_Button_Level2
+                            height: 26
+                            radius: 5
+                            color: maTplDir.containsMouse ? "#383d49" : "#2a2e38"
+                            border.width: 1
+                            border.color: Qt.rgba(1, 1, 1, 0.10)
                             Text {
                                 anchors.centerIn: parent
                                 text: "..."
-                                color: LVColor.White0_Text_Primary
+                                color: "#f1f1f4"
                                 font.pixelSize: 11
                             }
                             MouseArea {

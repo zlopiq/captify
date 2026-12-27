@@ -191,13 +191,75 @@ fn resolve_text_id(draft: &Value, seg_mid: &str) -> String {
     seg_mid.to_string()
 }
 
+fn freshest_draft_path(project_dir: &Path) -> PathBuf {
+    let mut best = project_dir.join("draft_content.json");
+    let mut best_t = fs::metadata(&best).and_then(|m| m.modified()).ok();
+    let tl_root = project_dir.join("Timelines");
+    if let Ok(rd) = fs::read_dir(&tl_root) {
+        for ent in rd.flatten() {
+            let cand = ent.path().join("draft_content.json");
+            if !cand.is_file() {
+                continue;
+            }
+            let mt = fs::metadata(&cand).and_then(|m| m.modified()).ok();
+            let newer = match (best_t, mt) {
+                (None, Some(_)) => true,
+                (Some(a), Some(b)) => b > a,
+                _ => false,
+            };
+            if newer {
+                best = cand;
+                best_t = mt;
+            }
+        }
+    }
+    best
+}
+
+pub fn sync_timeline_copies(project_dir: &Path, data: &[u8]) -> usize {
+    let mut synced = 0usize;
+    for nm in ["draft_content.json.bak", "template-2.tmp"] {
+        let p = project_dir.join(nm);
+        if p.is_file() && fs::write(&p, data).is_ok() {
+            synced += 1;
+        }
+    }
+    let tl_root = project_dir.join("Timelines");
+    if let Ok(rd) = fs::read_dir(&tl_root) {
+        for ent in rd.flatten() {
+            let td = ent.path();
+            if !td.is_dir() {
+                continue;
+            }
+            let dc = td.join("draft_content.json");
+            if dc.is_file() && fs::write(&dc, data).is_ok() {
+                synced += 1;
+            }
+            for nm in ["draft_content.json.bak", "template-2.tmp"] {
+                let p = td.join(nm);
+                if p.is_file() && fs::write(&p, data).is_ok() {
+                    synced += 1;
+                }
+            }
+            let patch_dir = td.join("attachment").join("patch");
+            for nm in ["mini_draft.json", "patch.json"] {
+                let pp = patch_dir.join(nm);
+                if pp.is_file() {
+                    let _ = fs::remove_file(&pp);
+                }
+            }
+        }
+    }
+    synced
+}
+
 pub fn save_template_from_project(
     base_dir: &Path,
     name: &str,
     project_name: &str,
     project_dir: &Path,
 ) -> Result<(String, String), String> {
-    let dc_path = project_dir.join("draft_content.json");
+    let dc_path = freshest_draft_path(project_dir);
     let raw = fs::read_to_string(&dc_path)
         .map_err(|e| format!("Could not read draft_content.json: {}", e))?;
     let draft: Value = serde_json::from_str(&raw)
@@ -248,24 +310,35 @@ pub fn save_template_from_project(
                         }
                     }
                 }
+                let tc_low = t_obj.get("text_color").and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
+                let is_styled = (!tc_low.is_empty() && tc_low != "#ffffff" && tc_low != "#ffffffff")
+                    || t_obj.get("border_width").and_then(|x| x.as_f64()).unwrap_or(0.0) > 0.0;
                 let is_caption_anim = found_anim
                     .and_then(|a| a.get("type"))
                     .and_then(|x| x.as_str())
                     .map(|s| s == "caption")
                     .unwrap_or(false);
-                if is_caption_anim {
+                if is_caption_anim && is_styled {
                     chosen = Some((t_obj, found_anim, seg.get("clip")));
                     break;
                 }
-                if found_anim.is_some() && chosen.is_none() {
+                if is_caption_anim && chosen.is_none() {
                     chosen = Some((t_obj, found_anim, seg.get("clip")));
+                } else if found_anim.is_some() && chosen.is_none() {
+                    chosen = Some((t_obj, found_anim, seg.get("clip")));
+                } else if is_styled && fallback.is_none() {
+                    fallback = Some((t_obj, found_anim, seg.get("clip")));
                 }
                 if fallback.is_none() {
                     fallback = Some((t_obj, found_anim, seg.get("clip")));
                 }
             }
-            if chosen.is_some() && chosen.unwrap().1.and_then(|a| a.get("type")).and_then(|x| x.as_str()) == Some("caption") {
-                break;
+            if let Some((co, Some(ca), _)) = chosen {
+                let tc_low = co.get("text_color").and_then(|x| x.as_str()).unwrap_or("").to_lowercase();
+                let styled = !tc_low.is_empty() && tc_low != "#ffffff" && tc_low != "#ffffffff";
+                if ca.get("type").and_then(|x| x.as_str()) == Some("caption") && styled {
+                    break;
+                }
             }
         }
     }
@@ -292,6 +365,7 @@ pub fn save_template_from_project(
         "font_name",
         "font_id",
         "font_resource_id",
+        "fonts",
         "border_alpha",
         "border_color",
         "border_width",
@@ -384,7 +458,8 @@ pub fn apply_template_to_file(
     let tpl: Value = serde_json::from_str(&tpl_txt)
         .map_err(|e| format!("Invalid template JSON: {}", e))?;
 
-    let dc_path = project_dir.join("draft_content.json");
+    let dc_path = freshest_draft_path(project_dir);
+    let root_dc_path = project_dir.join("draft_content.json");
     let raw = fs::read_to_string(&dc_path)
         .map_err(|e| format!("Could not read draft_content.json: {}", e))?;
     let mut draft: Value = serde_json::from_str(&raw)
@@ -457,6 +532,16 @@ pub fn apply_template_to_file(
                         for (k, v) in props {
                             map.insert(k.clone(), v.clone());
                         }
+                        if props.contains_key("text_color") {
+                            map.insert("use_effect_default_color".into(), Value::Bool(false));
+                        }
+                        if props.get("font_path").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                            && !props.contains_key("fonts")
+                        {
+                            map.insert("fonts".into(), json!([]));
+                        }
+                    } else if tpl_style.pointer("/fill/content/solid/color").is_some() {
+                        map.insert("use_effect_default_color".into(), Value::Bool(false));
                     }
                     anim_updates.push((sid.clone(), refs.clone(), *dur));
                     applied += 1;
@@ -526,7 +611,12 @@ pub fn apply_template_to_file(
     }
 
     let out_str = serde_json::to_string(&draft).map_err(|e| format!("Serialize error: {}", e))?;
-    let dst = out_path_override.unwrap_or(&dc_path);
-    fs::write(dst, out_str).map_err(|e| format!("Write failed: {}", e))?;
+    let out_bytes = out_str.as_bytes();
+    if let Some(dst) = out_path_override {
+        fs::write(dst, out_bytes).map_err(|e| format!("Write failed: {}", e))?;
+    } else {
+        fs::write(&root_dc_path, out_bytes).map_err(|e| format!("Write failed: {}", e))?;
+        sync_timeline_copies(project_dir, out_bytes);
+    }
     Ok(applied)
 }

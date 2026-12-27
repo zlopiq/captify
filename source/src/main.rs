@@ -291,7 +291,7 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.6";
+const VERSION: &str = "1.2.7";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -1029,6 +1029,43 @@ fn append_runtime_log(base_dir: &Path, msg: &str) {
     }
 }
 
+fn sync_project_timeline_files(project_dir: &Path, data: &[u8]) -> usize {
+    let mut synced = 0usize;
+    for nm in ["draft_content.json.bak", "template-2.tmp"] {
+        let p = project_dir.join(nm);
+        if p.is_file() && fs::write(&p, data).is_ok() {
+            synced += 1;
+        }
+    }
+    let tl_root = project_dir.join("Timelines");
+    if let Ok(rd) = fs::read_dir(&tl_root) {
+        for ent in rd.flatten() {
+            let td = ent.path();
+            if !td.is_dir() {
+                continue;
+            }
+            let dc = td.join("draft_content.json");
+            if dc.is_file() && fs::write(&dc, data).is_ok() {
+                synced += 1;
+            }
+            for nm in ["draft_content.json.bak", "template-2.tmp"] {
+                let p = td.join(nm);
+                if p.is_file() && fs::write(&p, data).is_ok() {
+                    synced += 1;
+                }
+            }
+            let patch_dir = td.join("attachment").join("patch");
+            for nm in ["mini_draft.json", "patch.json"] {
+                let pp = patch_dir.join(nm);
+                if pp.is_file() {
+                    let _ = fs::remove_file(&pp);
+                }
+            }
+        }
+    }
+    synced
+}
+
 fn apply_draft_and_restart(base_dir: &Path, pending: &Path, draft: &Path) {
     append_runtime_log(base_dir, &format!("restart worker start pending={} draft={}", pending.display(), draft.display()));
     std::thread::sleep(std::time::Duration::from_millis(350));
@@ -1068,8 +1105,12 @@ fn apply_draft_and_restart(base_dir: &Path, pending: &Path, draft: &Path) {
             std::thread::sleep(std::time::Duration::from_millis(150));
         }
         if applied {
+            let mut tl_synced = 0usize;
+            if let (Some(pdir), Ok(bytes)) = (draft.parent(), fs::read(draft)) {
+                tl_synced = sync_project_timeline_files(pdir, &bytes);
+            }
             let _ = fs::remove_file(pending);
-            append_runtime_log(base_dir, &format!("restart worker applied draft ({} bytes)", want_len));
+            append_runtime_log(base_dir, &format!("restart worker applied draft ({} bytes, synced {} timeline file(s))", want_len, tl_synced));
         } else {
             append_runtime_log(base_dir, &format!("restart worker copy failed: {}", last_err));
         }

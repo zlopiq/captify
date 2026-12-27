@@ -125,8 +125,28 @@ LVMenu {
     function captifyHasCaptionCtx(list) {
         if (!list) return false
         for (var i = 0; i < list.length; i++) {
-            var tx = (list[i] && list[i].text ? ("" + list[i].text) : "").toLowerCase()
-            if (tx.indexOf("caption") >= 0 || tx.indexOf("subtitle") >= 0 || tx.indexOf("text to speech") >= 0 || tx.indexOf("edit text") >= 0 || tx.indexOf("compound") >= 0) {
+            var it = list[i]
+            if (!it) continue
+            var tx = ""
+            try { tx += " " + (it.text || "") } catch (e0) {}
+            try { tx += " " + (it.functionName || "") } catch (e1) {}
+            try { tx += " " + (it.desc || "") } catch (e2) {}
+            tx = tx.toLowerCase()
+            if (
+                tx.indexOf("caption") >= 0
+                || tx.indexOf("subtitle") >= 0
+                || tx.indexOf("text to speech") >= 0
+                || tx.indexOf("edit text") >= 0
+                || tx.indexOf("text template") >= 0
+                || tx.indexOf("split text") >= 0
+                || tx.indexOf("lyric") >= 0
+                || tx.indexOf("speech to text") >= 0
+                || tx.indexOf("apply to all") >= 0
+                || tx.indexOf("save as preset") >= 0
+                || tx.indexOf("text_to_speech") >= 0
+                || tx.indexOf("readaloud") >= 0
+                || tx.indexOf("recognize") >= 0
+            ) {
                 return true
             }
         }

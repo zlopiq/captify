@@ -1,0 +1,26 @@
+:root {
+  --name: "Crimson OLED";
+  --author: "Captify Community";
+  --bg: #08080a;
+  --surface: #121216;
+  --card: #1b1b22;
+  --accent: #f43f5e;
+  --text: #ffe4e6;
+}
+
+Window, HomePage, Editor {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+Panel, Sidebar, Timeline {
+  background-color: var(--surface);
+}
+
+Card, Input, Button {
+  background-color: var(--card);
+}
+
+PrimaryButton, ExportButton, Accent {
+  background-color: var(--accent);
+}

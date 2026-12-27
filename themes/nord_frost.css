@@ -1,0 +1,26 @@
+:root {
+  --name: "Nord Frost";
+  --author: "Captify Community";
+  --bg: #242933;
+  --surface: #2e3440;
+  --card: #3b4252;
+  --accent: #88c0d0;
+  --text: #eceff4;
+}
+
+Window, HomePage, Editor {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+Panel, Sidebar, Timeline {
+  background-color: var(--surface);
+}
+
+Card, Input, Button {
+  background-color: var(--card);
+}
+
+PrimaryButton, ExportButton, Accent {
+  background-color: var(--accent);
+}

@@ -1,0 +1,12 @@
+/Captify.exe
+/Captify.bat
+/Launch_CapCut_Captify.bat
+/config.json
+/backups/
+/runtime/
+/source/target/
+*.old.*
+*.log
+*.tmp
+Thumbs.db
+.DS_Store

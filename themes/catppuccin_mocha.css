@@ -1,0 +1,26 @@
+:root {
+  --name: "Catppuccin Mocha";
+  --author: "Captify Community";
+  --bg: #1e1e2e;
+  --surface: #26263a;
+  --card: #313244;
+  --accent: #cba6f7;
+  --text: #cdd6f4;
+}
+
+Window, HomePage, Editor {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+Panel, Sidebar, Timeline {
+  background-color: var(--surface);
+}
+
+Card, Input, Button {
+  background-color: var(--card);
+}
+
+PrimaryButton, ExportButton, Accent {
+  background-color: var(--accent);
+}

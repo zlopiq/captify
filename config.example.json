@@ -1,0 +1,30 @@
+{
+  "active_theme": "nord_frost",
+  "accent_override": "",
+  "window_opacity": 100,
+  "show_titlebar_button": true,
+  "attach_settings_button": true,
+  "button_label": "Captify",
+  "recolor_text": false,
+  "scan_interval_ms": 400,
+  "hide_update_popup": true,
+  "hide_splash": false,
+  "shortcut_profile": "Custom1",
+  "captify_hotkey": "Ctrl+Shift+F12",
+  "decrypt_default_fps": "60",
+  "decrypt_default_res": "1080p",
+  "decrypt_default_bitrate": "good",
+  "decrypt_default_format": "mp4",
+  "decrypt_default_codec": "h264",
+  "decrypt_default_colorspace": "rec709",
+  "decrypt_out_dir": "",
+  "decrypt_open_explorer": true,
+  "cce_auto_uncompound": true,
+  "enabled_plugins": {
+    "compoundclipexporter": true,
+    "hide_update_popup": true,
+    "oled_enhancer": false,
+    "open_drafts": true,
+    "quick_backup": true
+  }
+}

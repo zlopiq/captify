@@ -1,0 +1,26 @@
+:root {
+  --name: "Emerald Matrix";
+  --author: "Captify Community";
+  --bg: #09110e;
+  --surface: #101e18;
+  --card: #172c23;
+  --accent: #10b981;
+  --text: #d1fae5;
+}
+
+Window, HomePage, Editor {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+Panel, Sidebar, Timeline {
+  background-color: var(--surface);
+}
+
+Card, Input, Button {
+  background-color: var(--card);
+}
+
+PrimaryButton, ExportButton, Accent {
+  background-color: var(--accent);
+}

@@ -1,0 +1,30 @@
+[package]
+name = "captify"
+version = "1.2.0"
+edition = "2021"
+description = "Open-source theme and plugin loader for CapCut Desktop"
+license = "MIT"
+authors = ["Captify Contributors"]
+readme = "../README.md"
+
+[lib]
+name = "captify"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[[bin]]
+name = "Captify"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+flate2 = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

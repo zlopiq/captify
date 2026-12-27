@@ -1,0 +1,26 @@
+:root {
+  --name: "Midnight Purple";
+  --author: "Captify";
+  --bg: #06050a;
+  --surface: #0b0912;
+  --card: #14111f;
+  --accent: #a855f7;
+  --text: #f3e8ff;
+}
+
+Window, HomePage, Editor {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+Panel, Sidebar, Timeline {
+  background-color: var(--surface);
+}
+
+Card, Input, Button {
+  background-color: var(--card);
+}
+
+PrimaryButton, ExportButton, Accent {
+  background-color: var(--accent);
+}

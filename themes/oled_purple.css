@@ -1,0 +1,30 @@
+:root {
+  --name: "OLED Black Purple";
+  --author: "Captify";
+  --bg: #000000;
+  --surface: #050507;
+  --card: #0e0c14;
+  --accent: #a855f7;
+  --text: #f3e8ff;
+}
+
+Window, HomePage, Editor {
+  background-color: var(--bg);
+  color: var(--text);
+}
+
+Panel, Sidebar, Timeline {
+  background-color: var(--surface);
+}
+
+Card, Input, Button {
+  background-color: var(--card);
+}
+
+PrimaryButton, ExportButton, Accent {
+  background-color: var(--accent);
+}
+
+[color="#121212"], [color="#141414"], [color="#1b1b1c"] {
+  color: #000000;
+}

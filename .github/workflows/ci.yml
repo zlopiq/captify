@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build captify.dll
+        working-directory: source
+        run: cargo build --release --lib
+      - name: Stage captify.dll
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path runtime\qt_plugins\generic | Out-Null
+          Copy-Item source\target\release\captify.dll runtime\qt_plugins\generic\captify.dll -Force
+      - name: Build Captify.exe
+        working-directory: source
+        run: cargo build --release --bin Captify
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $h1 = (Get-FileHash source\target\release\Captify.exe -Algorithm SHA256).Hash.ToLower()
+          $h2 = (Get-FileHash source\target\release\captify.dll -Algorithm SHA256).Hash.ToLower()
+          "$h1  Captify.exe`n$h2  captify.dll" | Out-File -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: captify-windows-x64
+          path: |
+            source/target/release/Captify.exe
+            source/target/release/captify.dll
+            SHA256SUMS.txt

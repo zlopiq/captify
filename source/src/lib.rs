@@ -52,6 +52,7 @@ Item {
     property bool showMainBtn: true
     property bool showCceBtn: true
     property bool p4fVisuals: true
+    property bool captionTplEnabled: false
     property int pendingCmdSeq: 0
     property string pendingCmdName: ""
     property string lastCmdResult: ""
@@ -354,6 +355,7 @@ Item {
     property bool showMainBtn: true
     property bool showCceBtn: false
     property bool p4fVisuals: true
+    property bool captionTplEnabled: false
     property int pendingCmdSeq: 0
     property string pendingCmdName: ""
     property string lastCmdResult: "home"
@@ -920,6 +922,9 @@ Item {
             },
             setP4fVisuals: function(enabled) {
                 captifyRoot.pushBridge({ op: "set_p4f_visuals", enabled: !!enabled })
+            },
+            setCaptionTemplates: function(enabled) {
+                captifyRoot.pushBridge({ op: "set_caption_tpl_enabled", enabled: !!enabled })
             }
         }
     }
@@ -1556,6 +1561,7 @@ struct RuntimeState {
     js_hide_classes: Vec<String>,
     js_cce_enabled: Option<bool>,
     js_p4f_visuals: Option<bool>,
+    js_caption_tpl_enabled: Option<bool>,
     js_effects_dirty: bool,
     last_plugin_bundle_sig: u64,
     update_available_ver: String,
@@ -1900,6 +1906,7 @@ fn compute_dir_sig(base: &Path) -> u64 {
 fn default_cfg() -> CaptifyCfg {
     let mut ep = HashMap::new();
     ep.insert("p4f".into(), true);
+    ep.insert("caption_templates".into(), false);
     ep.insert("hide_update_popup".into(), true);
     ep.insert("oled_enhancer".into(), false);
     ep.insert("quick_backup".into(), true);
@@ -3552,6 +3559,7 @@ fn exec_js_bridge_ops(st: &mut RuntimeState, json_s: &str) {
                 st.js_hide_classes.clear();
                 st.js_cce_enabled = Some(false);
                 st.js_p4f_visuals = Some(false);
+                st.js_caption_tpl_enabled = Some(false);
                 st.js_effects_dirty = true;
             }
             "log" => {
@@ -3609,6 +3617,13 @@ fn exec_js_bridge_ops(st: &mut RuntimeState, json_s: &str) {
                     st.theme_rev = st.theme_rev.wrapping_add(1);
                     st.data_rev = st.data_rev.wrapping_add(1);
                     cce_log(&st.base_dir, &format!("JS: set_p4f_visuals={}", en));
+                }
+            }
+            "set_caption_tpl_enabled" => {
+                if let Some(en) = item.get("enabled").and_then(|v| v.as_bool()) {
+                    st.js_caption_tpl_enabled = Some(en);
+                    st.data_rev = st.data_rev.wrapping_add(1);
+                    cce_log(&st.base_dir, &format!("JS: set_caption_tpl_enabled={}", en));
                 }
             }
             "open_folder" => {
@@ -3816,6 +3831,8 @@ fn handle_settings_action(st: &mut RuntimeState, action: &str) {
             st.js_cce_enabled = Some(next_on);
             st.js_p4f_visuals = Some(next_on);
             st.theme_rev = st.theme_rev.wrapping_add(1);
+        } else if pid == "caption_templates" {
+            st.js_caption_tpl_enabled = Some(next_on);
         }
         save_cfg(&base, &st.cfg);
         st.cfg_sig = compute_dir_sig(&base);
@@ -4430,6 +4447,9 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                 .copied()
                 .unwrap_or(true)
         });
+    let caption_tpl_enabled = st
+        .js_caption_tpl_enabled
+        .unwrap_or_else(|| st.cfg.enabled_plugins.get("caption_templates").copied().unwrap_or(false));
     let cce_busy = st.cce.phase != CcePhase::Idle;
     let show_main_btn = st.cfg.show_titlebar_button;
     let attach_set_btn = st.cfg.attach_settings_button;
@@ -4627,6 +4647,7 @@ unsafe extern "system" fn on_tick(hwnd: isize, _msg: u32, id: usize, _time: u32)
                     set_prop_bool(api, b_obj, b"showMainBtn\0", show_main_btn);
                     set_prop_bool(api, b_obj, b"showCceBtn\0", cce_enabled && bar.is_editor && cce_busy);
                     set_prop_bool(api, b_obj, b"p4fVisuals\0", p4f_visuals);
+                    set_prop_bool(api, b_obj, b"captionTplEnabled\0", caption_tpl_enabled);
                     set_prop_bool(api, b_obj, b"themeEnabled\0", th_enabled);
                     if bar.is_editor {
                         set_prop_bool(api, b_obj, b"cceEnabled\0", cce_enabled);
@@ -5242,6 +5263,7 @@ pub extern "C" fn qt_plugin_instance() -> *mut c_void {
         js_hide_classes: Vec::new(),
         js_cce_enabled: None,
         js_p4f_visuals: None,
+        js_caption_tpl_enabled: None,
         js_effects_dirty: false,
         last_plugin_bundle_sig: 0,
         update_available_ver: String::new(),

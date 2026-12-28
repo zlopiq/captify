@@ -3,7 +3,7 @@ const plugin = {
   name: "P4F",
   version: "1.0.0",
   author: "zlopiq",
-  description: "Export without Pro popups and hide Pro labels.",
+  description: "Export Pro projects for free and hide Pro badges.",
   onLoad: function(api) {
     api.setExportInterceptor(true)
     api.setP4fVisuals(true)

@@ -291,7 +291,7 @@ LVModalDialog {
                     theme_card: "",
                     theme_accent: "#00c1cd",
                     update_available: "",
-                    captify_version: "1.2.17",
+                    captify_version: "1.2.18",
                     theme_text: ""
                 })
 
@@ -598,7 +598,7 @@ LVModalDialog {
                             model: capSet.plugins
                             delegate: Item {
                                 width: pluginList.width
-                                height: 56
+                                height: 58
 
                                 Column {
                                     x: 6
@@ -608,15 +608,17 @@ LVModalDialog {
                                     Text {
                                         width: parent.width
                                         elide: Text.ElideRight
-                                        text: modelData.name + "  v" + (modelData.version || "1.0") + "  •  " + (modelData.author || "Community")
+                                        text: modelData.name + "  •  by " + (modelData.author || "zlopiq")
                                         color: capSet.txtPri
                                         font.pixelSize: 12
                                         font.weight: Font.Medium
                                     }
                                     Text {
                                         width: parent.width
+                                        wrapMode: Text.WordWrap
+                                        maximumLineCount: 2
                                         elide: Text.ElideRight
-                                        text: modelData.id + ".js  •  " + (modelData.description || "")
+                                        text: modelData.description || (modelData.id + ".js")
                                         color: capSet.txtSec
                                         font.pixelSize: 10
                                     }

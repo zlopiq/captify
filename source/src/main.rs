@@ -348,7 +348,7 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.17";
+const VERSION: &str = "1.2.18";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -391,6 +391,7 @@ impl Default for MinimalCfg {
     fn default() -> Self {
         let mut ep = HashMap::new();
         ep.insert("p4f".into(), true);
+        ep.insert("caption_templates".into(), false);
         ep.insert("hide_update_popup".into(), true);
         ep.insert("oled_enhancer".into(), false);
         ep.insert("quick_backup".into(), true);
@@ -558,6 +559,10 @@ fn migrate_cfg_p4f(cfg: &mut MinimalCfg) -> bool {
         cfg.enabled_plugins.insert("p4f".into(), true);
         changed = true;
     }
+    if !cfg.enabled_plugins.contains_key("caption_templates") {
+        cfg.enabled_plugins.insert("caption_templates".into(), false);
+        changed = true;
+    }
     changed
 }
 
@@ -637,7 +642,15 @@ fn extract_embedded_bundle(base_dir: &Path, force_all: bool) -> Result<usize, St
         let is_legacy_plugin = rel_path.starts_with(r"plugins\")
             && rel_path.ends_with(".js")
             && fs::read_to_string(&dst)
-                .map(|t| t.contains("Captify Core") || t.contains("Captify Community"))
+                .map(|t| {
+                    t.contains("Captify Core")
+                        || t.contains("Captify Community")
+                        || t.contains("Export without Pro popups and hide Pro labels.")
+                        || t.contains("Hides the update popup on startup.")
+                        || t.contains("Makes dark panels pure black.")
+                        || t.contains("Opens your CapCut projects folder.")
+                        || t.contains("Backs up your latest CapCut project.")
+                })
                 .unwrap_or(false);
         if !force_all && overwrite == 0 && dst.is_file() && !is_legacy_plugin {
             continue;

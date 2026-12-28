@@ -38,6 +38,8 @@ QUIShapeRectangle {
     property bool showSearchEntry: baseViewModel ? baseViewModel.showSearchEntry : false
 
     property bool showMyTemplates: false
+    readonly property bool capTplEnabled: (typeof captifyState !== "undefined" && captifyState) ? !!captifyState.captionTplEnabled : ((typeof captifyHook !== "undefined" && captifyHook) ? !!captifyHook.captionTplEnabled : false)
+    onCapTplEnabledChanged: ensureMyTemplatesCategory()
     property string selectedTplId: ""
     property string selectedTplName: ""
     property var myTemplates: []
@@ -157,6 +159,15 @@ QUIShapeRectangle {
     }
 
     function ensureMyTemplatesCategory() {
+        if (!root.capTplEnabled) {
+            for (var j = categoryModel.count - 1; j >= 0; j--) {
+                if (categoryModel.get(j).categoryKey === "__captify_my_templates__") {
+                    categoryModel.remove(j, 1)
+                }
+            }
+            if (root.showMyTemplates) root.showMyTemplates = false
+            return
+        }
         for (var i = 0; i < categoryModel.count; i++) {
             if (categoryModel.get(i).categoryKey === "__captify_my_templates__") return
         }

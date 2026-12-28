@@ -109,6 +109,7 @@ Rectangle {
         property bool showMainBtn: true
         property bool cceEnabled: true
         property bool p4fVisuals: true
+        property bool captionTplEnabled: false
         property bool themeEnabled: false
         property string cceSummary: "60 FPS • 1080p • E:\\Downloads"
         property string cceOutDir: "E:\\Downloads"
@@ -321,6 +322,9 @@ Rectangle {
                 },
                 setP4fVisuals: function(enabled) {
                     capTitleHook.pushBridge({ op: "set_p4f_visuals", enabled: !!enabled })
+                },
+                setCaptionTemplates: function(enabled) {
+                    capTitleHook.pushBridge({ op: "set_caption_tpl_enabled", enabled: !!enabled })
                 }
             }
         }

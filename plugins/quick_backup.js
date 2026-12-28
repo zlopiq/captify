@@ -1,9 +1,9 @@
 const plugin = {
   id: "quick_backup",
-  name: "Quick Project Backup",
+  name: "Quick Backup",
   version: "1.0.0",
   author: "zlopiq",
-  description: "Backs up your latest CapCut project.",
+  description: "Saves a backup copy of your latest project.",
   onRun: function(api) {
     if (!api.project || !api.project.dir) {
       api.log("No active CapCut project found")

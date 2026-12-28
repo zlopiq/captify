@@ -1,9 +1,9 @@
 const plugin = {
   id: "hide_update_popup",
-  name: "Auto-Hide Update Popup",
+  name: "Hide Update Popup",
   version: "1.0.0",
   author: "zlopiq",
-  description: "Hides the update popup on startup.",
+  description: "Hides the CapCut update popup when you open the app.",
   onLoad: function(api) {
     api.hideClass("UpdateDialogUI")
   },

@@ -1,9 +1,9 @@
 const plugin = {
   id: "oled_enhancer",
-  name: "OLED Pure Black Panels",
+  name: "OLED Black",
   version: "1.2.0",
   author: "zlopiq",
-  description: "Makes dark panels pure black.",
+  description: "Turns dark panels pure black for OLED screens.",
   onLoad: function(api) {
     api.mapColors({
       "#070709": "#000000",

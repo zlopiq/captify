@@ -22,7 +22,11 @@ Item {
     property bool isTextPresetOverLimit: BrandKitManager.isTextPresetOverLimit
     property bool isTextTemplatePresetOverLimit: BrandKitManager.isTextTemplatePresetOverLimit
     property string captifyUnlockMsg: ""
-    readonly property bool isCaptifyLocalTplTab: !!(root.baseViewModel && !root.baseViewModel.showCTTab && tabControl.currentItem && tabControl.currentItem.key === "subtitle_template")
+    readonly property bool capTplEnabled: (typeof captifyState !== "undefined" && captifyState) ? !!captifyState.captionTplEnabled : ((typeof captifyHook !== "undefined" && captifyHook) ? !!captifyHook.captionTplEnabled : false)
+    readonly property bool isCaptifyLocalTplTab: root.capTplEnabled && !!(root.baseViewModel && !root.baseViewModel.showCTTab && tabControl.currentItem && tabControl.currentItem.key === "subtitle_template")
+    onCapTplEnabledChanged: {
+        if (baseViewModel) initTabModel()
+    }
 
     function triggerUnlockLocalCaptions() {
         var h = null
@@ -58,7 +62,7 @@ Item {
 
         model.append({key: "base", name:i18n.tr("base"), customIndex: TextEditSettingViewModel.Style, buriedPointKey: "", deepLinkKey: FunctionPanelDeepLink.text_tab_basic_basic})
 
-        if (baseViewModel.showCTTab || baseViewModel.applyToAllVisible || baseViewModel.mediaType === TextEditSettingViewModel.KSubtitle) {
+        if (baseViewModel.showCTTab || (root.capTplEnabled && (baseViewModel.applyToAllVisible || baseViewModel.mediaType === TextEditSettingViewModel.KSubtitle))) {
             model.append({key: "subtitle_template", name:i18n.tr("template"), customIndex: TextEditSettingViewModel.CaptionTemplate, buriedPointKey: "", deepLinkKey: FunctionPanelDeepLink.text_tab_basic_subtitle_template})
         }
         if (baseViewModel.panelType === TextEditSettingViewModel.TextTemplate ) {

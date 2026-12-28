@@ -1,9 +1,9 @@
 const plugin = {
   id: "open_drafts",
-  name: "Quick Drafts Folder",
+  name: "Open Projects Folder",
   version: "1.0.0",
   author: "zlopiq",
-  description: "Opens your CapCut projects folder.",
+  description: "Opens your CapCut projects folder in Explorer.",
   onRun: function(api) {
     if (api.paths && api.paths.drafts) {
       api.openFolder(api.paths.drafts)

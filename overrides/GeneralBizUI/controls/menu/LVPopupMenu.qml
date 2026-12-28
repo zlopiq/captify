@@ -301,7 +301,15 @@ LVMenu {
                 container.menuArray.push(subMenu);
             }
         }
-        if (container === root && captifyHasCaptionCtx(items)) {
+        let capTplOn = false;
+        try {
+            if (typeof captifyState !== "undefined" && captifyState && captifyState.captionTplEnabled !== undefined) {
+                capTplOn = !!captifyState.captionTplEnabled;
+            } else if (typeof captifyHook !== "undefined" && captifyHook && captifyHook.captionTplEnabled !== undefined) {
+                capTplOn = !!captifyHook.captionTplEnabled;
+            }
+        } catch (ec) {}
+        if (container === root && capTplOn && captifyHasCaptionCtx(items)) {
             let sepCap = separatorComponent.createObject(container);
             container.addItem(sepCap);
             container.itemArray.push(sepCap);
@@ -329,32 +337,6 @@ LVMenu {
             });
             container.addItem(saveAct);
             container.itemArray.push(saveAct);
-            let unlockAct = root.delegate.createObject(container, {
-                modelData: {
-                    text: "Unlock templates for local captions",
-                    enabled: true,
-                    checked: false,
-                    itemVisible: true,
-                    separator: false,
-                    shortcut: "",
-                    subItems: []
-                },
-                checkable: item_checkable,
-                menuHasIcon: menuHasIcon
-            });
-            unlockAct.triggered.connect(function() {
-                var h = null;
-                try { h = captifyFindHook() || hookAtBuild; } catch (e0) { h = hookAtBuild; }
-                if (h) {
-                    try {
-                        h.tplReqJson = JSON.stringify({ op: "unlock_local_captions", restart: true });
-                        h.tplReqSeq = h.tplReqSeq + 1;
-                    } catch (e1) {}
-                }
-                root.close();
-            });
-            container.addItem(unlockAct);
-            container.itemArray.push(unlockAct);
         }
     }
 

@@ -4,7 +4,7 @@ const plugin = {
   version: "1.0.0",
   author: "zlopiq",
   description: "Opens your CapCut projects folder in Explorer.",
-  onRun: function(api) {
+  onRun: function (api) {
     if (api.paths && api.paths.drafts) {
       api.openFolder(api.paths.drafts)
       api.log("Opened " + api.paths.drafts)

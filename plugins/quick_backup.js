@@ -4,7 +4,7 @@ const plugin = {
   version: "1.0.0",
   author: "zlopiq",
   description: "Saves a backup copy of your latest project.",
-  onRun: function(api) {
+  onRun: function (api) {
     if (!api.project || !api.project.dir) {
       api.log("No active CapCut project found")
       return

@@ -4,7 +4,7 @@ const plugin = {
   version: "1.2.0",
   author: "zlopiq",
   description: "Turns dark panels pure black for OLED screens.",
-  onLoad: function(api) {
+  onLoad: function (api) {
     api.mapColors({
       "#070709": "#000000",
       "#121212": "#000000",
@@ -24,7 +24,7 @@ const plugin = {
       "#3b3b3b": "#141418"
     })
   },
-  onRun: function(api) {
+  onRun: function (api) {
     this.onLoad(api)
     api.log("Applied OLED black panel mapping")
   }

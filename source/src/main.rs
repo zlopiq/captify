@@ -348,7 +348,7 @@ const D2DERR_RECREATE_TARGET: i32 = 0x8899000Cu32 as i32;
 
 const WIN_W: f32 = 500.0;
 const WIN_H: f32 = 372.0;
-const VERSION: &str = "1.2.18";
+const VERSION: &str = "1.2.19";
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -650,6 +650,8 @@ fn extract_embedded_bundle(base_dir: &Path, force_all: bool) -> Result<usize, St
                         || t.contains("Makes dark panels pure black.")
                         || t.contains("Opens your CapCut projects folder.")
                         || t.contains("Backs up your latest CapCut project.")
+                        || t.contains("Export Pro projects for free and hide Pro badges.")
+                        || t.contains("Save and reuse caption styles in My templates.")
                 })
                 .unwrap_or(false);
         if !force_all && overwrite == 0 && dst.is_file() && !is_legacy_plugin {

@@ -596,7 +596,7 @@ Item {
         }
         if (!bRec && avatar) {
             try {
-                var bqml = "import QtQuick\nRectangle { objectName: \"CaptifyProBadge\"; width: pr.implicitWidth + 8; height: 13; radius: 4; color: \"#2F3036\"; border.width: 1; border.color: \"#A58AFF\"; anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: -3; z: 30; Row { id: pr; anchors.centerIn: parent; spacing: 2; Text { text: \"\u25c6\"; color: \"#A58AFF\"; font.pixelSize: 7; anchors.verticalCenter: parent.verticalCenter } Text { text: \"Pro\"; color: \"#A58AFF\"; font.pixelSize: 8; font.weight: Font.Bold; anchors.verticalCenter: parent.verticalCenter } } }"
+                var bqml = "import QtQuick\nItem { objectName: \"CaptifyProBadge\"; anchors.fill: parent; z: 30; Image { anchors.fill: parent; source: \"qrc:/HomeScene/resources/pro_avatar_border.png\"; smooth: true } Rectangle { anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; anchors.bottomMargin: -4; width: 34; height: 12; radius: 3; color: \"#1e1f24\"; Image { anchors.fill: parent; source: \"qrc:/VipBiz/core/component/resources/cc/personalpage/user_svip_tag.svg\"; sourceSize: Qt.size(90, 32); fillMode: Image.PreserveAspectFit; smooth: true } } }"
                 var badge = Qt.createQmlObject(bqml, avatar, "captifyHomeProBadge")
                 if (badge) {
                     bRec = { obj: card, badge: badge }

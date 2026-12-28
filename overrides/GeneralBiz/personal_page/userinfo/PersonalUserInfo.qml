@@ -529,28 +529,37 @@ Item{
                         id: captifyProTag
                         objectName: "CaptifyProBadge"
                         visible: root.captifyP4fOn
-                        Layout.preferredWidth: captifyProRow.implicitWidth + 10
+                        Layout.preferredWidth: captifyProRow.implicitWidth
                         Layout.preferredHeight: 16
-                        Layout.leftMargin: 6
+                        Layout.leftMargin: 4
                         Layout.alignment: Qt.AlignVCenter
                         radius: 4
                         color: "#2F3036"
-                        Row {
+                        RowLayout {
                             id: captifyProRow
-                            anchors.centerIn: parent
-                            spacing: 3
-                            Text {
-                                text: "◆"
-                                color: "#A58AFF"
-                                font.pixelSize: 8
-                                anchors.verticalCenter: parent.verticalCenter
+                            anchors.fill: parent
+                            spacing: 2
+                            Image {
+                                source: "qrc:/VipBiz/core/component/resources/cc/personalpage/user_svip_tag_icon.svg"
+                                sourceSize: Qt.size(24, 24)
+                                Layout.preferredWidth: 12
+                                Layout.preferredHeight: 12
+                                Layout.leftMargin: 3
+                                Layout.alignment: Qt.AlignVCenter
+                                fillMode: Image.PreserveAspectFit
+                                smooth: true
                             }
-                            Text {
-                                text: "Pro"
-                                color: "#A58AFF"
+                            VimoColorText {
+                                Layout.preferredWidth: implicitWidth
+                                Layout.preferredHeight: 16
+                                Layout.rightMargin: 4
                                 font.pixelSize: 10
-                                font.weight: Font.Bold
-                                anchors.verticalCenter: parent.verticalCenter
+                                font.weight: 700
+                                vimoTextColor: "#A58AFF"
+                                text: i18n.tr("cc_pro_tag")
+                                verticalAlignment: Text.AlignVCenter
+                                wrapMode: Text.NoWrap
+                                Layout.alignment: Qt.AlignVCenter | Qt.AlignLeft
                             }
                         }
                     }
@@ -718,35 +727,19 @@ Item{
             anchors.verticalCenter: parent.verticalCenter
         }
 
-        Rectangle {
+        Image {
             id: captifySmallProTag
             objectName: "CaptifyProBadge"
             visible: root.captifyP4fOn
             anchors.left: small_title.right
-            anchors.leftMargin: 6
+            anchors.leftMargin: 4
             anchors.verticalCenter: parent.verticalCenter
-            width: captifySmallProRow.implicitWidth + 10
+            width: 45
             height: 16
-            radius: 4
-            color: "#2F3036"
-            Row {
-                id: captifySmallProRow
-                anchors.centerIn: parent
-                spacing: 3
-                Text {
-                    text: "◆"
-                    color: "#A58AFF"
-                    font.pixelSize: 8
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-                Text {
-                    text: "Pro"
-                    color: "#A58AFF"
-                    font.pixelSize: 10
-                    font.weight: Font.Bold
-                    anchors.verticalCenter: parent.verticalCenter
-                }
-            }
+            sourceSize: Qt.size(90, 32)
+            source: "qrc:/VipBiz/core/component/resources/cc/personalpage/user_svip_tag.svg"
+            fillMode: Image.PreserveAspectFit
+            smooth: true
         }
 
         MouseArea{
